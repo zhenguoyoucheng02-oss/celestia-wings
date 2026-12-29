@@ -57,6 +57,7 @@ import {
   type SkyShrineDef,
 } from '@/game/worldSystems';
 import { celestialAudio } from '@/game/soundFx';
+import { QUALITY_PROFILES, type GraphicsQuality } from '@/game/visualPipeline';
 
 const SAVE_STORAGE_KEY = 'celestia_wings_save_v1';
 
@@ -90,6 +91,11 @@ export default function CelestiaGame() {
   const [gameState, setGameState] = useState<GameProgressState | null>(null);
   const [telemetry, setTelemetry] = useState<WorldTelemetry>(INITIAL_TELEMETRY);
   const [skyMood, setSkyMood] = useState<SkyMoodId>('noon');
+  const [quality, setQuality] = useState<GraphicsQuality>(() => {
+    const envQ = process.env.NEXT_PUBLIC_DEFAULT_GRAPHICS;
+    if (envQ === 'high' || envQ === 'medium' || envQ === 'low') return envQ;
+    return 'high';
+  });
   const [pendingCast, setPendingCast] = useState<PendingCastCommand | null>(null);
   const [pendingWarp, setPendingWarp] = useState<PendingWarpCommand | null>(null);
   const [hitBanner, setHitBanner] = useState<CombatHitEvent | null>(null);
@@ -408,6 +414,13 @@ export default function CelestiaGame() {
     showToast(`空の情景を「${SKY_MOODS[next].label}」へ切り替えました`);
   };
 
+  const cycleQuality = () => {
+    const order: GraphicsQuality[] = ['high', 'medium', 'low'];
+    const next = order[(order.indexOf(quality) + 1) % order.length];
+    setQuality(next);
+    showToast(`描画品質を「${QUALITY_PROFILES[next].label}」へ切り替えました`);
+  };
+
   const currentChapter = useMemo(() => {
     if (!gameState) return STORY_CHAPTERS[0];
     return STORY_CHAPTERS.find((c) => c.chapter === gameState.storyChapter) ?? null;
@@ -433,6 +446,7 @@ export default function CelestiaGame() {
         mode={screen === 'play' ? 'play' : 'showcase'}
         wingStyle={gameState?.wingStyle ?? 'seraph-white'}
         skyMood={skyMood}
+        quality={quality}
         storyChapter={gameState?.storyChapter ?? 1}
         harmonizedShrines={gameState?.harmonizedShrines ?? []}
         paused={anyModalOpen}
@@ -703,6 +717,16 @@ export default function CelestiaGame() {
                   aria-label="空の情景切替"
                 >
                   <Sun className="h-4 w-4 text-amber-600" />
+                </button>
+
+                <button
+                  id="btn-cycle-quality"
+                  type="button"
+                  onClick={cycleQuality}
+                  className="marble-panel rounded-xl px-2 py-2 text-[11px] font-bold text-amber-900 hover:bg-white"
+                  title="描画品質切替（高画質／標準／軽量）"
+                >
+                  {QUALITY_PROFILES[quality].label}
                 </button>
 
                 <button

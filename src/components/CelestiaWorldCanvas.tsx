@@ -13,17 +13,22 @@ import {
 import {
   buildBridgeMesh,
   buildIslandMesh,
-  createAngelModel,
   createDoveFlock,
-  createPegasusModel,
   createRainbowArc,
   createSkyBalloon,
   createSkyDome,
   createSkyRingMesh,
   createSkyShrineMesh,
+  createVolumetricSunbeams,
   getSurfaceHeightAt,
-  type AngelRig,
 } from '@/game/worldGeometry';
+import {
+  createHeroCharacter,
+  createSculptedPegasus,
+  type CharacterArchetype,
+  type HeroCharacterRig,
+} from '@/game/characterModels';
+import { createProceduralTextureLibrary } from '@/game/proceduralTextures';
 import {
   SKY_MOODS,
   SKY_RINGS,
@@ -37,7 +42,14 @@ import {
 import { pollGamepad, type ControlScheme } from '@/game/inputMap';
 import type { CastEffectDescriptor, WingStyle } from '@/game/progression';
 import { celestialAudio } from '@/game/soundFx';
-import { CelestialHdriManager, getHdriMoodConfig } from '@/game/visualPipeline';
+import {
+  CelestialHdriManager,
+  createPostProcessingPipeline,
+  detectSoftwareRenderer,
+  getHdriMoodConfig,
+  getQualityProfile,
+  type GraphicsQuality,
+} from '@/game/visualPipeline';
 
 export interface TouchInputRef {
   moveX: number;
@@ -96,6 +108,7 @@ interface Props {
   mode: 'showcase' | 'play';
   wingStyle: WingStyle;
   skyMood: SkyMoodId;
+  quality: GraphicsQuality;
   storyChapter: number;
   harmonizedShrines: readonly string[];
   paused: boolean;
@@ -116,7 +129,7 @@ interface Props {
 
 interface RuntimeEnemy {
   template: EnemyTemplate;
-  rig: AngelRig;
+  rig: HeroCharacterRig;
   hp: number;
   alive: boolean;
   respawnTimer: number;
@@ -133,10 +146,25 @@ interface ActiveVfx {
   update: (dt: number, progress: number) => void;
 }
 
+interface FallingFeather {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+function npcIdToArchetype(id: string): CharacterArchetype {
+  if (id === 'seraphiel' || id === 'aetherion' || id === 'lumina' || id === 'caelia') {
+    return id;
+  }
+  return 'seraphiel';
+}
+
 export default function CelestiaWorldCanvas({
   mode,
   wingStyle,
   skyMood,
+  quality,
   storyChapter,
   harmonizedShrines,
   paused,
@@ -226,6 +254,8 @@ export default function CelestiaWorldCanvas({
     const container = containerRef.current;
     if (!container) return;
 
+    const profile = getQualityProfile(quality);
+
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
@@ -237,26 +267,37 @@ export default function CelestiaWorldCanvas({
       return;
     }
 
-    const qualityEnv = process.env.NEXT_PUBLIC_DEFAULT_GRAPHICS || 'auto';
-    const maxPixelRatio = qualityEnv === 'low' ? 1 : qualityEnv === 'medium' ? 1.5 : 2;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+    const isSoftwareGpu = detectSoftwareRenderer(renderer);
+    let useFastRenderPath = isSoftwareGpu || !profile.bloomEnabled;
+
+    renderer.setPixelRatio(
+      isSoftwareGpu ? 1 : Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio),
+    );
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.96;
+
+    // Technique #4: Soft Shadows (PCFSoftShadowMap on GPU, fast BasicShadowMap on software fallback)
+    renderer.shadowMap.enabled = profile.shadowsEnabled;
+    renderer.shadowMap.type = isSoftwareGpu ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    if (useFastRenderPath && profile.shadowsEnabled) {
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = true;
+    }
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const fog = new THREE.FogExp2('#cfe8ff', 0.0033);
+    const fog = new THREE.FogExp2('#cfe8ff', 0.0031);
     scene.fog = fog;
 
     const camera = new THREE.PerspectiveCamera(
-      60,
+      56,
       container.clientWidth / Math.max(1, container.clientHeight),
       0.2,
       600,
     );
 
-    // Radiant celestial lighting + Step 1: Procedural Celestial HDRI (PMREM IBL)
+    // Technique #1: Calibrated Procedural Celestial HDRI (PMREM IBL)
     const hdriManager = new CelestialHdriManager(renderer);
     let appliedHdriMood: SkyMoodId = skyMoodRef.current;
     const initialHdriCfg = getHdriMoodConfig(appliedHdriMood);
@@ -265,20 +306,86 @@ export default function CelestiaWorldCanvas({
 
     const hemiLight = new THREE.HemisphereLight(
       '#ffffff',
-      '#94c5f8',
+      '#8cbcf5',
       initialHdriCfg.hemisphereFillIntensity,
     );
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight('#fff6db', 2.0);
-    sunLight.position.set(85, 110, -60);
+    // Sun Directional Light with Tight-Frustum Soft Shadow Map
+    const sunLight = new THREE.DirectionalLight('#fff6db', 2.05);
+    sunLight.position.set(42, 60, -32);
+    if (profile.shadowsEnabled) {
+      sunLight.castShadow = true;
+      const effShadowSize = isSoftwareGpu ? Math.min(profile.shadowMapSize, 512) : profile.shadowMapSize;
+      sunLight.shadow.mapSize.set(effShadowSize, effShadowSize);
+      sunLight.shadow.camera.near = 4;
+      sunLight.shadow.camera.far = 150;
+      const d = 34;
+      sunLight.shadow.camera.left = -d;
+      sunLight.shadow.camera.right = d;
+      sunLight.shadow.camera.top = d;
+      sunLight.shadow.camera.bottom = -d;
+      sunLight.shadow.bias = -0.0005;
+      sunLight.shadow.normalBias = 0.04;
+    }
     scene.add(sunLight);
+    scene.add(sunLight.target);
 
-    const rimLight = new THREE.DirectionalLight('#93c5fd', 0.45);
+    const rimLight = new THREE.DirectionalLight('#93c5fd', 0.42);
     rimLight.position.set(-70, 40, 80);
     scene.add(rimLight);
 
-    // Sky Dome + Glowing Sun
+    // Technique #3, #5, #6, #7: Procedural PBR + Normal + Roughness Texture Library
+    const textures = createProceduralTextureLibrary(
+      isSoftwareGpu ? 128 : profile.textureResolution,
+      isSoftwareGpu || profile.id === 'low' ? 1 : 2,
+    );
+
+    // Technique #9, #11, #12: Selective Half-Res UnrealBloomPass + Motion Blur + Filmic Color Grading
+    const post = useFastRenderPath
+      ? null
+      : createPostProcessingPipeline(
+          renderer,
+          scene,
+          camera,
+          container.clientWidth,
+          Math.max(1, container.clientHeight),
+          profile,
+        );
+
+    let frameCounter = 0;
+    let slowFrameStreak = 0;
+    let softwarePaced = isSoftwareGpu;
+    if (isSoftwareGpu) {
+      sunLight.castShadow = false;
+      renderer.shadowMap.enabled = false;
+    }
+    const renderFrame = (realFrameMs: number) => {
+      frameCounter++;
+      if (frameCounter > 2 && realFrameMs > 24) {
+        softwarePaced = true;
+      }
+      if (frameCounter > 2 && realFrameMs > 45) {
+        slowFrameStreak++;
+        if (slowFrameStreak >= 2) {
+          if (!useFastRenderPath || renderer.shadowMap.enabled) {
+            useFastRenderPath = true;
+            sunLight.castShadow = false;
+            renderer.shadowMap.enabled = false;
+            renderer.setPixelRatio(1);
+          }
+        }
+      } else if (realFrameMs < 20) {
+        slowFrameStreak = 0;
+      }
+      if (useFastRenderPath || !post) {
+        renderer.render(scene, camera);
+      } else {
+        post.composer.render();
+      }
+    };
+
+    // Sky Dome + Glowing Sun + Technique #10: Volumetric Sunbeams
     const skyDome = createSkyDome();
     const skyMat = skyDome.material as THREE.ShaderMaterial;
     scene.add(skyDome);
@@ -290,62 +397,51 @@ export default function CelestiaWorldCanvas({
     sunOrb.position.set(150, 110, -160);
     scene.add(sunOrb);
 
-    const sunHalo = new THREE.Mesh(
-      new THREE.RingGeometry(15, 29, 32),
-      new THREE.MeshBasicMaterial({
-        color: '#fde68a',
-        transparent: true,
-        opacity: 0.35,
-        side: THREE.DoubleSide,
-      }),
-    );
-    sunHalo.position.copy(sunOrb.position);
-    sunHalo.lookAt(0, 0, 0);
-    scene.add(sunHalo);
+    const sunbeams = createVolumetricSunbeams();
+    scene.add(sunbeams);
 
-    // Sunlit Cloud Sea underneath the floating islands
+    // Sunlit Cloud Sea underneath floating islands (28 fuller puffs = less transparent overdraw)
     const cloudGroup = new THREE.Group();
     const cloudMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
       emissive: '#e0f2fe',
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.28,
       roughness: 0.92,
       transparent: true,
       opacity: 0.88,
     });
     const cloudPuffs: Array<{ mesh: THREE.Mesh; speed: number; baseX: number }> = [];
-    for (let i = 0; i < 65; i++) {
+    const cloudCount = isSoftwareGpu ? 22 : 36;
+    for (let i = 0; i < cloudCount; i++) {
       const puff = new THREE.Mesh(
-        new THREE.SphereGeometry(7 + (i % 5) * 3.4, 10, 8),
+        new THREE.SphereGeometry(9 + (i % 5) * 3.8, 9, 7),
         cloudMat,
       );
-      const angle = (i / 65) * Math.PI * 2 + (i % 7) * 0.4;
-      const dist = 16 + ((i * 29) % 150);
+      const angle = (i / cloudCount) * Math.PI * 2 + (i % 7) * 0.4;
+      const dist = 18 + ((i * 37) % 145);
       const cx = Math.cos(angle) * dist;
       const cz = Math.sin(angle) * dist;
       const cy = -24 + (i % 4) * 3.2;
       puff.position.set(cx, cy, cz);
-      puff.scale.set(2.2, 0.52, 1.8);
+      puff.scale.set(2.5, 0.52, 2.1);
       cloudGroup.add(puff);
       cloudPuffs.push({ mesh: puff, speed: 0.4 + (i % 4) * 0.18, baseX: cx });
     }
     scene.add(cloudGroup);
 
-    // Build all 9 floating islands + stone arch bridges + rainbow + balloons + Pegasus + doves
+    // Floating Islands + Architectural Cathedral + Arch Bridges + Rainbow + Balloons + Pegasus + Doves
     let grandHaloRing: THREE.Object3D | undefined;
-    const allWaterfalls: THREE.Mesh[] = [];
     const allCrystals: THREE.Mesh[] = [];
 
     for (const island of WORLD_ISLANDS) {
-      const built = buildIslandMesh(island);
+      const built = buildIslandMesh(island, textures);
       scene.add(built.group);
       if (built.animatedParts.haloRing) grandHaloRing = built.animatedParts.haloRing;
-      allWaterfalls.push(...built.animatedParts.waterfalls);
       allCrystals.push(...built.animatedParts.crystals);
     }
 
     for (const bridge of WORLD_BRIDGES) {
-      scene.add(buildBridgeMesh(bridge));
+      scene.add(buildBridgeMesh(bridge, textures));
     }
 
     scene.add(createRainbowArc());
@@ -360,16 +456,17 @@ export default function CelestiaWorldCanvas({
       scene.add(b.mesh);
     }
 
-    const pegasus = createPegasusModel();
+    // Pro-grade Sculpted Winged Pegasus
+    const pegasus = createSculptedPegasus(textures);
     scene.add(pegasus.root);
 
-    // Flocks of white doves circling the celestial citadel (photo-1)
-    const doves = createDoveFlock(14);
+    // Flocks of White Doves
+    const doves = createDoveFlock(16);
     for (const d of doves) {
       scene.add(d.group);
     }
 
-    // 8 Golden Aerial Sky-Rings connecting islands
+    // 8 Golden Aerial Sky-Rings
     const skyRingEntries = SKY_RINGS.map((def) => {
       const mesh = createSkyRingMesh();
       mesh.position.set(def.x, def.y, def.z);
@@ -381,34 +478,49 @@ export default function CelestiaWorldCanvas({
 
     // 3 Sacred Sky-Shrines
     const shrineEntries = SKY_SHRINES.map((def) => {
-      const built = createSkyShrineMesh(def.accentColor);
+      const built = createSkyShrineMesh(def.accentColor, textures);
       built.group.position.set(def.x, def.y, def.z);
       scene.add(built.group);
       return { def, ...built };
     });
 
-    // Ambient luminous light petals
-    const moteCount = 180;
-    const motePositions = new Float32Array(moteCount * 3);
-    for (let i = 0; i < moteCount; i++) {
-      motePositions[i * 3] = (Math.random() - 0.5) * 190;
+    // Technique #2: Rich Celestial Particles (Golden Light Motes + Dynamic Flight Feather Trail)
+    const motePositions = new Float32Array(profile.moteCount * 3);
+    for (let i = 0; i < profile.moteCount; i++) {
+      motePositions[i * 3] = (Math.random() - 0.5) * 185;
       motePositions[i * 3 + 1] = Math.random() * 48 - 4;
-      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 190;
+      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 185;
     }
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
     const motes = new THREE.Points(
       moteGeo,
       new THREE.PointsMaterial({
-        color: '#fffbeb',
-        size: 0.72,
+        color: '#fff8d6',
+        map: textures.featherAlpha,
+        size: 1.05,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.85,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
       }),
     );
     scene.add(motes);
 
-    // Target lock-on indicator ring beneath active enemy
+    const featherTrailGeo = new THREE.PlaneGeometry(0.32, 0.52);
+    const featherTrailMat = new THREE.MeshBasicMaterial({
+      color: '#fffbeb',
+      map: textures.featherAlpha,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const fallingFeathers: FallingFeather[] = [];
+    let featherSpawnTimer = 0;
+
+    // Target Lock-On Indicator Ring
     const targetRing = new THREE.Mesh(
       new THREE.TorusGeometry(1.75, 0.08, 8, 28),
       new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.85 }),
@@ -417,52 +529,60 @@ export default function CelestiaWorldCanvas({
     targetRing.visible = false;
     scene.add(targetRing);
 
-    // Playable Angel protagonist
-    const playerRig = createAngelModel({ wingStyle, scale: 1.0 });
-    const playerPos = new THREE.Vector3(0, 0.2, 22);
+    // Pro-Grade Playable Angel Protagonist
+    const playerRig = createHeroCharacter({
+      archetype: 'protagonist',
+      wingStyle,
+      textures,
+      scale: 1.05,
+    });
+    const playerPos = new THREE.Vector3(0, 0.2, 21.5);
     const playerVel = new THREE.Vector3(0, 0, 0);
     let playerYaw = Math.PI;
     let isGrounded = true;
     let isFlying = false;
+    let walkPhase = 0;
     playerRig.root.position.copy(playerPos);
     scene.add(playerRig.root);
 
-    // Friendly Angel NPCs with Quest Beacons
+    // 4 Uniquely Designed Named Angel NPCs
     const npcEntries = ANGEL_NPCS.map((def) => {
-      const rig = createAngelModel({
-        wingColor: def.wingColor,
-        haloColor: def.haloColor,
-        robeColor: def.robeColor,
-        scale: 1.08,
+      const rig = createHeroCharacter({
+        archetype: npcIdToArchetype(def.id),
+        textures,
+        scale: def.id === 'seraphiel' ? 1.18 : 1.08,
       });
       rig.root.position.set(def.position.x, def.position.y, def.position.z);
+      // Face Seraphiel south toward the arriving player so they meet face-to-face!
+      if (def.id === 'seraphiel') {
+        rig.root.rotation.y = 0;
+      }
       scene.add(rig.root);
 
+      // Delicate floating golden quest diamond crest high above NPC head (never obscures character face/armor!)
       const beacon = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.18, 0.75, 22, 12, 1, true),
-        new THREE.MeshBasicMaterial({
+        new THREE.OctahedronGeometry(0.32, 0),
+        new THREE.MeshStandardMaterial({
           color: '#fde047',
-          transparent: true,
-          opacity: 0.32,
-          side: THREE.DoubleSide,
-          depthWrite: false,
+          emissive: '#f59e0b',
+          emissiveIntensity: 1.6,
+          metalness: 0.7,
+          roughness: 0.2,
         }),
       );
-      beacon.position.set(def.position.x, def.position.y + 11, def.position.z);
+      beacon.scale.set(0.75, 1.45, 0.75);
+      beacon.position.set(def.position.x, def.position.y + 4.35, def.position.z);
       scene.add(beacon);
 
       return { def, rig, beacon };
     });
 
-    // Enemy Fallen Angels & Multi-Phase Boss
+    // Pro-Grade Fallen Knights & 6-Winged Boss Noctis
     const runtimeEnemies: RuntimeEnemy[] = ENEMY_TEMPLATES.map((template, idx) => {
-      const rig = createAngelModel({
-        wingColor: template.isBoss ? '#3b0764' : '#312e81',
-        haloColor: template.accentColor,
-        robeColor: template.isBoss ? '#181024' : '#262040',
-        scale: template.isBoss ? 1.65 : 1.05,
-        isEnemy: true,
-        isBoss: template.isBoss,
+      const rig = createHeroCharacter({
+        archetype: template.isBoss ? 'boss-noctis' : 'enemy',
+        textures,
+        scale: template.isBoss ? 1.65 : 1.08,
       });
       rig.root.position.set(template.spawn.x, template.spawn.y, template.spawn.z);
       scene.add(rig.root);
@@ -479,7 +599,6 @@ export default function CelestiaWorldCanvas({
       };
     });
 
-    // Active combat buffs & 3D VFX pool
     let shieldTimer = 0;
     let damageBuffTimer = 0;
     let speedBuffTimer = 0;
@@ -489,8 +608,12 @@ export default function CelestiaWorldCanvas({
     let hitNonce = 0;
 
     const summonOrb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.45, 14, 12),
-      new THREE.MeshBasicMaterial({ color: '#fde68a' }),
+      new THREE.OctahedronGeometry(0.45, 1),
+      new THREE.MeshStandardMaterial({
+        color: '#fffbeb',
+        emissive: '#fde047',
+        emissiveIntensity: 2.2,
+      }),
     );
     summonOrb.visible = false;
     scene.add(summonOrb);
@@ -547,14 +670,14 @@ export default function CelestiaWorldCanvas({
               new THREE.MeshBasicMaterial({
                 color: '#fef08a',
                 transparent: true,
-                opacity: 0.85,
+                opacity: 0.9,
                 wireframe: true,
               }),
             );
             burst.position.copy(enemy.rig.root.position).add(new THREE.Vector3(0, 1.5, 0));
             spawnVfx(burst, 0.75, (_dt, p) => {
               burst.scale.setScalar(1 + p * 6.5);
-              (burst.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
+              (burst.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
             });
 
             enemyDefeatCallbackRef.current(enemy.template);
@@ -567,13 +690,13 @@ export default function CelestiaWorldCanvas({
     const executeCastEffect = (effect: CastEffectDescriptor) => {
       celestialAudio.playCast(effect.category);
       const forward = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
-      const origin = playerPos.clone().add(new THREE.Vector3(0, 1.5, 0));
+      const origin = playerPos.clone().add(new THREE.Vector3(0, 1.45, 0));
       const colorHex = effect.color;
 
       switch (effect.effectType) {
         case 'projectile': {
           const bolt = new THREE.Mesh(
-            new THREE.ConeGeometry(0.32, 2.2, 8),
+            new THREE.ConeGeometry(0.32, 2.4, 8),
             new THREE.MeshBasicMaterial({ color: colorHex }),
           );
           bolt.position.copy(origin);
@@ -603,13 +726,13 @@ export default function CelestiaWorldCanvas({
           const len = Math.min(effect.range, 28);
           const beam = new THREE.Mesh(
             new THREE.CylinderGeometry(0.55, 0.85, len, 12),
-            new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85 }),
+            new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 }),
           );
           beam.position.copy(origin).addScaledVector(forward, len * 0.5);
           beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), forward);
           spawnVfx(beam, 0.45, (_dt, p) => {
             beam.scale.set(1 + p * 0.8, 1, 1 + p * 0.8);
-            (beam.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
+            (beam.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
           });
           for (let step = 3; step <= len; step += 4) {
             const sample = origin.clone().addScaledVector(forward, step);
@@ -633,14 +756,15 @@ export default function CelestiaWorldCanvas({
             new THREE.MeshBasicMaterial({
               color: colorHex,
               transparent: true,
-              opacity: 0.8,
+              opacity: 0.85,
               side: THREE.DoubleSide,
+              blending: THREE.AdditiveBlending,
             }),
           );
           pillar.position.set(targetCenter.x, targetCenter.y + 12, targetCenter.z);
           spawnVfx(pillar, 0.85, (_dt, p) => {
             pillar.scale.set(1 + p * 0.7, 1, 1 + p * 0.7);
-            (pillar.material as THREE.MeshBasicMaterial).opacity = 0.8 * (1 - p);
+            (pillar.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
           });
           damageEnemiesInRadius(targetCenter, 7.5, effect.power, 2.2);
           break;
@@ -732,9 +856,7 @@ export default function CelestiaWorldCanvas({
             ring.position.y = playerPos.y + p * 3.0;
             (ring.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
           });
-          if (effect.abilityId === 'aeg-immortal-grace') {
-            shieldTimer = Math.max(shieldTimer, 8);
-          }
+          if (effect.abilityId === 'aeg-immortal-grace') shieldTimer = Math.max(shieldTimer, 8);
           break;
         }
         case 'shield': {
@@ -825,10 +947,12 @@ export default function CelestiaWorldCanvas({
       }
     };
 
-    // Keyboard & mouse state — initial camera faces North directly toward Seraphiel, Grand Cathedral & Giant Halo Ring
     const keys = new Set<string>();
     let cameraYaw = 0;
-    let cameraPitch = 0.14;
+    let cameraPitch = 0.04;
+    let cameraDist = 8.4;
+    let targetCameraDist = 8.4;
+    let photoFrozen = false;
     let isDraggingCamera = false;
     let lastPointerX = 0;
     let lastPointerY = 0;
@@ -872,14 +996,12 @@ export default function CelestiaWorldCanvas({
         return;
       }
       const shrine = findNearestShrine();
-      if (shrine) {
-        interactShrineCallbackRef.current(shrine);
-      }
+      if (shrine) interactShrineCallbackRef.current(shrine);
     };
 
     const triggerDash = () => {
       const forward = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
-      playerVel.addScaledVector(forward, 19);
+      playerVel.addScaledVector(forward, 21);
       celestialAudio.playWingFlap();
     };
 
@@ -901,13 +1023,20 @@ export default function CelestiaWorldCanvas({
       if (e.code === 'Digit2' || e.code === 'KeyQ') castCallbackRef.current(1);
       if (e.code === 'Digit3' || e.code === 'KeyE') castCallbackRef.current(2);
       if (e.code === 'KeyF') triggerInteract();
+      if (e.code === 'KeyV') {
+        targetCameraDist = targetCameraDist < 5.5 ? 8.2 : 3.9;
+      }
+      if (e.code === 'KeyP') {
+        photoFrozen = !photoFrozen;
+        if (!photoFrozen && !disposed) {
+          lastTime = performance.now();
+          animId = requestAnimationFrame(animate);
+        }
+      }
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') triggerDash();
     };
 
-    const onKeyUp = (e: KeyboardEvent) => {
-      keys.delete(e.code);
-    };
-
+    const onKeyUp = (e: KeyboardEvent) => keys.delete(e.code);
     const onPointerDown = (e: PointerEvent) => {
       if (modeRef.current !== 'play' || pausedRef.current) return;
       if (e.button === 0 && e.pointerType === 'mouse') {
@@ -916,7 +1045,6 @@ export default function CelestiaWorldCanvas({
         lastPointerY = e.clientY;
       }
     };
-
     const onPointerMove = (e: PointerEvent) => {
       if (!isDraggingCamera || modeRef.current !== 'play' || pausedRef.current) return;
       const dx = e.clientX - lastPointerX;
@@ -924,16 +1052,20 @@ export default function CelestiaWorldCanvas({
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
       cameraYaw -= dx * 0.0055;
-      cameraPitch = Math.max(-0.25, Math.min(0.95, cameraPitch + dy * 0.0045));
+      cameraPitch = Math.max(-0.22, Math.min(0.92, cameraPitch + dy * 0.0045));
     };
-
     const onPointerUp = () => {
       isDraggingCamera = false;
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (modeRef.current !== 'play' || pausedRef.current) return;
+      targetCameraDist = Math.max(3.4, Math.min(13.5, targetCameraDist + e.deltaY * 0.004));
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
 
@@ -944,10 +1076,10 @@ export default function CelestiaWorldCanvas({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      post?.resize(w, h);
     };
     window.addEventListener('resize', onResize);
 
-    // Track applied sky mood so color lerps smoothly
     const targetTopColor = new THREE.Color();
     const targetMidColor = new THREE.Color();
     const targetHorizonColor = new THREE.Color();
@@ -955,19 +1087,33 @@ export default function CelestiaWorldCanvas({
     const targetSunColor = new THREE.Color();
 
     let animId = 0;
+    let timerId = 0;
+    let disposed = false;
     let lastTime = performance.now();
     let elapsed = 0;
     let telemetryTimer = 0;
     let fpsSmooth = 60;
 
+    const scheduleNextFrame = () => {
+      if (disposed || photoFrozen) return;
+      if (softwarePaced) {
+        timerId = window.setTimeout(() => {
+          if (!disposed && !photoFrozen) animId = requestAnimationFrame(animate);
+        }, 110);
+      } else {
+        animId = requestAnimationFrame(animate);
+      }
+    };
+
     const animate = (now: number) => {
-      animId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      if (disposed) return;
+      const realFrameMs = Math.max(1, now - lastTime);
+      const dt = Math.min(0.05, Math.max(0.001, realFrameMs / 1000));
       lastTime = now;
       elapsed += dt;
       fpsSmooth = fpsSmooth * 0.9 + (1 / dt) * 0.1;
 
-      // Smoothly transition sky mood colors & cached HDRI IBL (Noon / Golden Dawn / Prism Twilight)
+      // Sync Sky Mood + Cached HDRI IBL + Color Grading Warmth
       const moodPreset = SKY_MOODS[skyMoodRef.current];
       const hdriCfg = getHdriMoodConfig(skyMoodRef.current);
       if (appliedHdriMood !== skyMoodRef.current) {
@@ -984,6 +1130,14 @@ export default function CelestiaWorldCanvas({
         hdriCfg.hemisphereFillIntensity,
         dt * 2.5,
       );
+      if (post) {
+        post.gradePass.uniforms.uWarmth.value = THREE.MathUtils.lerp(
+          post.gradePass.uniforms.uWarmth.value as number,
+          hdriCfg.gradeWarmth,
+          dt * 2.5,
+        );
+      }
+
       targetTopColor.set(moodPreset.top);
       targetMidColor.set(moodPreset.mid);
       targetHorizonColor.set(moodPreset.horizon);
@@ -997,14 +1151,15 @@ export default function CelestiaWorldCanvas({
       sunLight.color.lerp(targetSunColor, dt * 2.5);
       sunLight.intensity = THREE.MathUtils.lerp(sunLight.intensity, moodPreset.sunIntensity, dt * 2.5);
 
-      // Consume pending ability cast
+      // Scroll procedural waterfall UV smoothly
+      textures.waterfall.offset.y -= dt * 0.65;
+
+      // Pending Cast & Warp
       const cmd = pendingCastRef.current;
       if (cmd && cmd.nonce !== consumedCastNonceRef.current) {
         consumedCastNonceRef.current = cmd.nonce;
         executeCastEffect(cmd.effect);
       }
-
-      // Consume pending fast-travel warp
       const warp = pendingWarpRef.current;
       if (warp && warp.nonce !== consumedWarpNonceRef.current) {
         consumedWarpNonceRef.current = warp.nonce;
@@ -1013,49 +1168,21 @@ export default function CelestiaWorldCanvas({
         playerYaw = warp.target.facingYaw;
         cameraYaw = warp.target.facingYaw - Math.PI;
         celestialAudio.playTeleport();
-
-        const pillar = new THREE.Mesh(
-          new THREE.CylinderGeometry(1.4, 2.2, 18, 16, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: '#fef08a',
-            transparent: true,
-            opacity: 0.85,
-            side: THREE.DoubleSide,
-          }),
-        );
-        pillar.position.set(playerPos.x, playerPos.y + 8, playerPos.z);
-        spawnVfx(pillar, 0.85, (_dt, p) => {
-          pillar.scale.set(1 + p * 1.4, 1, 1 + p * 1.4);
-          (pillar.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
-        });
       }
 
-      // World ambient animations
+      // World Ambient Animations
       if (grandHaloRing) {
         grandHaloRing.rotation.y += dt * 0.22;
-        grandHaloRing.position.y = 29 + Math.sin(elapsed * 0.8) * 0.7;
+        grandHaloRing.position.y = 33 + Math.sin(elapsed * 0.8) * 0.7;
       }
-
-      for (const c of allCrystals) {
-        c.rotation.y += dt * 0.55;
-      }
-
-      for (let i = 0; i < allWaterfalls.length; i++) {
-        const wf = allWaterfalls[i];
-        const mat = wf.material as THREE.MeshBasicMaterial;
-        mat.opacity = 0.62 + Math.sin(elapsed * 3.8 + i) * 0.12;
-      }
-
-      for (const p of cloudPuffs) {
-        p.mesh.position.x = p.baseX + Math.sin(elapsed * 0.08 * p.speed) * 9;
-      }
-
+      for (const c of allCrystals) c.rotation.y += dt * 0.55;
+      for (const p of cloudPuffs) p.mesh.position.x = p.baseX + Math.sin(elapsed * 0.08 * p.speed) * 9;
       for (const b of balloons) {
         b.mesh.position.y = b.y + Math.sin(elapsed * 0.75 + b.phase) * 1.4;
         b.mesh.rotation.y += dt * 0.18;
       }
 
-      // Pegasus majestic orbit
+      // Pegasus Mid-Air Gallop & Wing Beat
       const pegAngle = elapsed * 0.34;
       pegasus.root.position.set(
         46 + Math.cos(pegAngle) * 24,
@@ -1063,11 +1190,15 @@ export default function CelestiaWorldCanvas({
         62 + Math.sin(pegAngle) * 24,
       );
       pegasus.root.rotation.y = -pegAngle;
-      const pegFlap = Math.sin(elapsed * 5.2) * 0.42;
+      const pegFlap = Math.sin(elapsed * 5.2) * 0.4;
       pegasus.leftWing.rotation.z = pegFlap;
       pegasus.rightWing.rotation.z = -pegFlap;
+      pegasus.tail.rotation.x = Math.sin(elapsed * 4.5) * 0.18;
+      pegasus.legs.forEach((leg, i) => {
+        leg.rotation.x = Math.sin(elapsed * 6.5 + i * 1.4) * 0.45;
+      });
 
-      // Doves circling the celestial sky
+      // Doves
       for (const dove of doves) {
         const a = elapsed * dove.orbitSpeed + dove.phase;
         dove.group.position.set(
@@ -1081,38 +1212,51 @@ export default function CelestiaWorldCanvas({
         dove.rightWing.rotation.z = -dFlap;
       }
 
-      // Animate Sky-Rings & Shrines
-      for (const ring of skyRingEntries) {
-        ring.mesh.rotation.z += dt * 0.75;
-      }
+      for (const ring of skyRingEntries) ring.mesh.rotation.z += dt * 0.75;
       const harmonizedSet = new Set(harmonizedShrinesRef.current);
       for (const s of shrineEntries) {
         s.crystal.rotation.y += dt * 1.2;
-        s.crystal.position.y = 3.1 + Math.sin(elapsed * 2.4) * 0.2;
+        s.crystal.position.y = 3.15 + Math.sin(elapsed * 2.4) * 0.2;
         s.beacon.visible = !harmonizedSet.has(s.def.id);
       }
 
       motes.rotation.y += dt * 0.015;
 
-      // Animate Angel NPCs
+      // Animate Named Angel NPCs (Wing breathing, hair/cape sway, rotating halo, orbiting Grimoire/Astrolabe)
       for (const entry of npcEntries) {
         const flap = Math.sin(elapsed * 2.2) * 0.14;
         entry.rig.leftWing.rotation.y = 0.35 + flap;
         entry.rig.rightWing.rotation.y = -0.35 - flap;
-        entry.rig.halo.position.y = 2.52 + Math.sin(elapsed * 2.8) * 0.06;
+        if (entry.rig.lowerLeftWing && entry.rig.lowerRightWing) {
+          entry.rig.lowerLeftWing.rotation.y = 0.42 + flap * 0.8;
+          entry.rig.lowerRightWing.rotation.y = -0.42 - flap * 0.8;
+        }
+        entry.rig.halo.rotation.y += dt * 0.65;
+        entry.rig.halo.position.y = 2.26 + Math.sin(elapsed * 2.6) * 0.04;
+        entry.rig.hairBack.rotation.x = Math.sin(elapsed * 2.0) * 0.08;
+        entry.rig.capePivot.rotation.x = 0.12 + Math.sin(elapsed * 1.8) * 0.06;
+        if (entry.rig.orbitProp) {
+          entry.rig.orbitProp.rotation.y += dt * 0.9;
+        }
         entry.beacon.visible = entry.def.chapterTrigger === storyChapterRef.current;
       }
 
-      // Showcase cinematic orbit camera
+      // Showcase Cinematic Orbit
       if (modeRef.current === 'showcase') {
         const orbitAngle = elapsed * 0.11;
         camera.position.set(
-          Math.sin(orbitAngle) * 68,
-          24 + Math.sin(elapsed * 0.25) * 4,
-          Math.cos(orbitAngle) * 68,
+          Math.sin(orbitAngle) * 66,
+          25 + Math.sin(elapsed * 0.25) * 4,
+          Math.cos(orbitAngle) * 66,
         );
-        camera.lookAt(0, 12, -4);
-        renderer.render(scene, camera);
+        camera.lookAt(0, 14, -6);
+        if (post) post.gradePass.uniforms.uMotionBlur.value = 0;
+        if (!softwarePaced || frameCounter % 2 === 0) {
+          renderFrame(realFrameMs);
+        } else {
+          frameCounter++;
+        }
+        scheduleNextFrame();
         return;
       }
 
@@ -1149,8 +1293,8 @@ export default function CelestiaWorldCanvas({
 
         cameraYaw -= gp.lookX * dt * 2.4 + touch.lookDeltaX * 0.0065;
         cameraPitch = Math.max(
-          -0.25,
-          Math.min(0.95, cameraPitch + gp.lookY * dt * 1.6 + touch.lookDeltaY * 0.0055),
+          -0.22,
+          Math.min(0.92, cameraPitch + gp.lookY * dt * 1.6 + touch.lookDeltaY * 0.0055),
         );
         touch.lookDeltaX = 0;
         touch.lookDeltaY = 0;
@@ -1225,7 +1369,6 @@ export default function CelestiaWorldCanvas({
         }
 
         playerPos.addScaledVector(playerVel, dt);
-
         const distFromOrigin = Math.hypot(playerPos.x, playerPos.z);
         if (distFromOrigin > 135) {
           const factor = 135 / distFromOrigin;
@@ -1253,7 +1396,64 @@ export default function CelestiaWorldCanvas({
           celestialAudio.playWingFlap();
         }
 
-        // Check Sky-Ring flight boosts!
+        // Keep directional soft-shadow frustum centered around player!
+        sunLight.target.position.copy(playerPos);
+        sunLight.position.set(playerPos.x + 42, playerPos.y + 60, playerPos.z - 32);
+
+        // Velocity-driven Motion Blur intensity (Technique #11)
+        const horizSpeed = Math.hypot(playerVel.x, playerVel.z);
+        const blurTarget = horizSpeed > 15 ? Math.min(1, (horizSpeed - 15) / 16) : 0;
+        if (post) {
+          post.gradePass.uniforms.uMotionBlur.value = THREE.MathUtils.lerp(
+            post.gradePass.uniforms.uMotionBlur.value as number,
+            blurTarget,
+            dt * 6,
+          );
+        }
+
+        // Emit trailing luminous wing feathers while flying or dashing (Technique #2)
+        if (isFlying || horizSpeed > 14) {
+          featherSpawnTimer -= dt;
+          if (featherSpawnTimer <= 0 && fallingFeathers.length < profile.featherTrailMax) {
+            featherSpawnTimer = 0.08;
+            const fm = new THREE.Mesh(featherTrailGeo, featherTrailMat.clone());
+            fm.position.set(
+              playerPos.x + (Math.random() - 0.5) * 1.4,
+              playerPos.y + 1.3 + (Math.random() - 0.5) * 0.5,
+              playerPos.z + (Math.random() - 0.5) * 1.4,
+            );
+            fm.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+            scene.add(fm);
+            fallingFeathers.push({
+              mesh: fm,
+              vel: new THREE.Vector3(
+                (Math.random() - 0.5) * 1.5,
+                -1.1 - Math.random() * 0.8,
+                (Math.random() - 0.5) * 1.5,
+              ),
+              life: 1.6,
+              maxLife: 1.6,
+            });
+          }
+        }
+        for (let i = fallingFeathers.length - 1; i >= 0; i--) {
+          const ff = fallingFeathers[i];
+          ff.life -= dt;
+          ff.mesh.position.addScaledVector(ff.vel, dt);
+          ff.mesh.rotation.y += dt * 2.2;
+          ff.mesh.rotation.x += dt * 1.5;
+          (ff.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
+            0,
+            (ff.life / ff.maxLife) * 0.9,
+          );
+          if (ff.life <= 0) {
+            scene.remove(ff.mesh);
+            (ff.mesh.material as THREE.Material).dispose();
+            fallingFeathers.splice(i, 1);
+          }
+        }
+
+        // Sky-Ring Check
         const nowMs = Date.now();
         for (const ring of skyRingEntries) {
           if (ring.mesh.position.distanceTo(playerPos) < 4.4) {
@@ -1265,36 +1465,53 @@ export default function CelestiaWorldCanvas({
               playerVel.addScaledVector(fwd, 20);
               celestialAudio.playSkyRing();
               skyRingCallbackRef.current(res.ring.etherGain);
-
-              const pulse = new THREE.Mesh(
-                new THREE.TorusGeometry(3.4, 0.2, 8, 28),
-                new THREE.MeshBasicMaterial({ color: '#fde047', transparent: true, opacity: 0.9 }),
-              );
-              pulse.position.copy(ring.mesh.position);
-              pulse.rotation.copy(ring.mesh.rotation);
-              spawnVfx(pulse, 0.65, (_dt, p) => {
-                pulse.scale.setScalar(1 + p * 2.2);
-                (pulse.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
-              });
             }
           }
         }
 
-        // Update Angel protagonist rig
+        // Full Articulated Protagonist Animation (Walk Cycle, Flight Pose, Hair/Cape Physics, 18-Feather Wings)
         playerRig.root.position.copy(playerPos);
         playerRig.root.rotation.y = playerYaw;
-        playerRig.halo.position.y = 2.52 + Math.sin(elapsed * 3.5) * 0.05;
+        playerRig.halo.rotation.y += dt * 0.85;
+        playerRig.halo.position.y = 2.26 + Math.sin(elapsed * 3.5) * 0.04;
         playerRig.shieldBubble.visible = shieldTimer > 0;
         if (shieldTimer > 0) playerRig.shieldBubble.rotation.y += dt * 1.4;
 
+        if (!isFlying && horizSpeed > 0.6) {
+          walkPhase += dt * horizSpeed * 0.95;
+          const stride = Math.sin(walkPhase) * 0.58;
+          playerRig.leftLeg.rotation.x = stride;
+          playerRig.rightLeg.rotation.x = -stride;
+          playerRig.leftArm.rotation.x = -stride * 0.65;
+          playerRig.rightArm.rotation.x = stride * 0.65;
+          playerRig.bodyGroup.rotation.x = 0.06;
+        } else if (isFlying) {
+          playerRig.leftLeg.rotation.x = 0.35;
+          playerRig.rightLeg.rotation.x = 0.2;
+          playerRig.leftArm.rotation.x = -0.25;
+          playerRig.rightArm.rotation.x = -0.25;
+          playerRig.bodyGroup.rotation.x = Math.min(0.32, horizSpeed * 0.015);
+        } else {
+          playerRig.leftLeg.rotation.x = THREE.MathUtils.lerp(playerRig.leftLeg.rotation.x, 0, dt * 8);
+          playerRig.rightLeg.rotation.x = THREE.MathUtils.lerp(playerRig.rightLeg.rotation.x, 0, dt * 8);
+          playerRig.leftArm.rotation.x = THREE.MathUtils.lerp(playerRig.leftArm.rotation.x, 0, dt * 8);
+          playerRig.rightArm.rotation.x = THREE.MathUtils.lerp(playerRig.rightArm.rotation.x, 0, dt * 8);
+          playerRig.bodyGroup.rotation.x = THREE.MathUtils.lerp(playerRig.bodyGroup.rotation.x, 0, dt * 8);
+        }
+
+        // Dynamic Wind Hair & Cape Sway
+        const windFlutter = Math.min(0.65, horizSpeed * 0.028) + Math.sin(elapsed * 3.5) * 0.06;
+        playerRig.capePivot.rotation.x = 0.14 + windFlutter;
+        playerRig.hairBack.rotation.x = windFlutter * 0.7;
+
         const wingFlap = isFlying
-          ? Math.sin(elapsed * (jumpHeld ? 12 : 5.5)) * (jumpHeld ? 0.65 : 0.25)
-          : Math.sin(elapsed * 2.5) * 0.08;
-        const wingOpen = isFlying ? 0.15 : 0.52;
+          ? Math.sin(elapsed * (jumpHeld ? 11.5 : 5.2)) * (jumpHeld ? 0.58 : 0.24)
+          : Math.sin(elapsed * 2.4) * 0.07;
+        const wingOpen = isFlying ? 0.12 : 0.48;
         playerRig.leftWing.rotation.y = wingOpen + wingFlap;
         playerRig.rightWing.rotation.y = -wingOpen - wingFlap;
-        playerRig.leftWing.rotation.z = isFlying ? 0.18 + wingFlap * 0.5 : -0.1;
-        playerRig.rightWing.rotation.z = isFlying ? -0.18 - wingFlap * 0.5 : 0.1;
+        playerRig.leftWing.rotation.z = isFlying ? 0.16 + wingFlap * 0.45 : -0.06;
+        playerRig.rightWing.rotation.z = isFlying ? -0.16 - wingFlap * 0.45 : 0.06;
 
         shieldTimer = Math.max(0, shieldTimer - dt);
         damageBuffTimer = Math.max(0, damageBuffTimer - dt);
@@ -1304,6 +1521,7 @@ export default function CelestiaWorldCanvas({
         if (summonTimer > 0) {
           summonTimer = Math.max(0, summonTimer - dt);
           summonOrb.visible = true;
+          summonOrb.rotation.y += dt * 3;
           summonOrb.position.set(
             playerPos.x + Math.cos(elapsed * 3.2) * 2.1,
             playerPos.y + 2.4 + Math.sin(elapsed * 4.5) * 0.3,
@@ -1322,21 +1540,13 @@ export default function CelestiaWorldCanvas({
                 nearest = e;
               }
             }
-            if (nearest) {
-              damageEnemiesInRadius(nearest.rig.root.position, 2.5, 22, 0.5);
-              const spark = new THREE.Mesh(
-                new THREE.SphereGeometry(0.4, 8, 8),
-                new THREE.MeshBasicMaterial({ color: '#fde68a' }),
-              );
-              spark.position.copy(nearest.rig.root.position).add(new THREE.Vector3(0, 1.5, 0));
-              spawnVfx(spark, 0.35, (_d, p) => spark.scale.setScalar(1 + p * 3));
-            }
+            if (nearest) damageEnemiesInRadius(nearest.rig.root.position, 2.5, 22, 0.5);
           }
         } else {
           summonOrb.visible = false;
         }
 
-        // Update Enemies AI & Boss Multi-Phase Telegraphed AoE
+        // Enemies AI & Boss Multi-Phase Telegraph
         const enemyTimeScale = timeSlowTimer > 0 ? 0.35 : 1.0;
         let lockedEnemy: RuntimeEnemy | null = null;
         let lockedDist = 26;
@@ -1366,7 +1576,6 @@ export default function CelestiaWorldCanvas({
           }
 
           const aggroRange = enemy.template.isBoss ? 25 : 16;
-
           if (distToPlayer < aggroRange) {
             const toPlayer = playerPos.clone().sub(pos);
             toPlayer.y = 0;
@@ -1376,7 +1585,7 @@ export default function CelestiaWorldCanvas({
               enemy.rig.root.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
             }
             const surf = getSurfaceHeightAt(pos.x, pos.z);
-            if (surf !== null) pos.y = surf + 0.35;
+            if (surf !== null) pos.y = surf + 0.25;
 
             if (enemy.template.isBoss) {
               const phase = getBossPhase(enemy.hp, enemy.template.maxHp);
@@ -1402,13 +1611,11 @@ export default function CelestiaWorldCanvas({
                   (telegraph.material as THREE.MeshBasicMaterial).opacity = 0.25 + p * 0.55;
                   if (p >= 0.92 && !detonated) {
                     detonated = true;
-                    // Player can dodge by dashing away OR flying up with Angel Wings!
                     const horizDist = Math.hypot(
                       playerPos.x - snapCenter.x,
                       playerPos.z - snapCenter.z,
                     );
-                    const altDiff = Math.abs(playerPos.y - snapCenter.y);
-                    if (horizDist <= r && altDiff < 3.6) {
+                    if (horizDist <= r && Math.abs(playerPos.y - snapCenter.y) < 3.6) {
                       const finalDmg = shieldTimer > 0 ? Math.max(3, Math.round(dmgAmt * 0.35)) : dmgAmt;
                       playerDamageCallbackRef.current(finalDmg);
                       celestialAudio.playHit();
@@ -1446,16 +1653,16 @@ export default function CelestiaWorldCanvas({
           const eFlap = Math.sin(elapsed * 4.5 + enemy.patrolPhase) * 0.32;
           enemy.rig.leftWing.rotation.y = 0.25 + eFlap;
           enemy.rig.rightWing.rotation.y = -0.25 - eFlap;
+          enemy.rig.halo.rotation.y -= dt * 1.1;
           if (enemy.hitFlash > 0) {
             enemy.hitFlash = Math.max(0, enemy.hitFlash - dt);
-            const baseScale = enemy.template.isBoss ? 1.65 : 1.05;
-            enemy.rig.root.scale.setScalar(baseScale * (1 + enemy.hitFlash * 0.55));
+            const baseScale = enemy.template.isBoss ? 1.65 : 1.08;
+            enemy.rig.root.scale.setScalar(baseScale * (1 + enemy.hitFlash * 0.45));
           } else {
-            enemy.rig.root.scale.setScalar(enemy.template.isBoss ? 1.65 : 1.05);
+            enemy.rig.root.scale.setScalar(enemy.template.isBoss ? 1.65 : 1.08);
           }
         }
 
-        // Position target lock-on ring beneath nearest enemy
         if (lockedEnemy) {
           targetRing.visible = true;
           targetRing.position.set(
@@ -1469,7 +1676,6 @@ export default function CelestiaWorldCanvas({
           targetRing.visible = false;
         }
 
-        // Update Active 3D VFX
         for (let i = activeVfx.length - 1; i >= 0; i--) {
           const v = activeVfx[i];
           v.life -= dt;
@@ -1482,19 +1688,18 @@ export default function CelestiaWorldCanvas({
         }
       }
 
-      // Smooth third-person camera
-      const camDist = 9.5;
+      // Smooth third-person heroic camera (with KeyV portrait zoom & wheel zoom)
+      cameraDist = THREE.MathUtils.lerp(cameraDist, targetCameraDist, Math.min(1, dt * 8));
       const desiredCamPos = new THREE.Vector3(
-        playerPos.x + Math.sin(cameraYaw) * Math.cos(cameraPitch) * camDist,
-        playerPos.y + 3.0 + Math.sin(cameraPitch) * camDist,
-        playerPos.z + Math.cos(cameraYaw) * Math.cos(cameraPitch) * camDist,
+        playerPos.x + Math.sin(cameraYaw) * Math.cos(cameraPitch) * cameraDist,
+        playerPos.y + 1.55 + (cameraDist / 8.2) * 0.65 + Math.sin(cameraPitch) * cameraDist,
+        playerPos.z + Math.cos(cameraYaw) * Math.cos(cameraPitch) * cameraDist,
       );
       camera.position.lerp(desiredCamPos, Math.min(1, dt * 10));
-      camera.lookAt(playerPos.x, playerPos.y + 1.8, playerPos.z);
+      camera.lookAt(playerPos.x, playerPos.y + (cameraDist < 5.5 ? 1.55 : 2.8), playerPos.z);
 
-      // Push HUD telemetry at ~10Hz
       telemetryTimer += dt;
-      if (telemetryTimer >= 0.1) {
+      if (telemetryTimer >= 0.25) {
         telemetryTimer = 0;
 
         let currentIslandName = '雲海の蒼穹（空中）';
@@ -1558,26 +1763,37 @@ export default function CelestiaWorldCanvas({
         });
       }
 
-      renderer.render(scene, camera);
+      renderFrame(realFrameMs);
+      scheduleNextFrame();
     };
 
     animId = requestAnimationFrame(animate);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(animId);
+      window.clearTimeout(timerId);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('wheel', onWheel);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('resize', onResize);
+      for (const ff of fallingFeathers) {
+        (ff.mesh.material as THREE.Material).dispose();
+      }
+      featherTrailGeo.dispose();
+      featherTrailMat.dispose();
+      post?.dispose();
+      textures.dispose();
       hdriManager.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [wingStyle, touchInputRef]);
+  }, [wingStyle, quality, touchInputRef]);
 
   if (webglFailed) {
     return (

@@ -1,11 +1,71 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { SkyMoodId } from './worldSystems';
+
+export type GraphicsQuality = 'high' | 'medium' | 'low';
+
+export interface QualityProfile {
+  readonly id: GraphicsQuality;
+  readonly label: string;
+  readonly maxPixelRatio: number;
+  readonly textureResolution: 128 | 256;
+  readonly shadowsEnabled: boolean;
+  readonly shadowMapSize: number;
+  readonly bloomEnabled: boolean;
+  readonly bloomStrength: number;
+  readonly moteCount: number;
+  readonly featherTrailMax: number;
+}
+
+export const QUALITY_PROFILES: Readonly<Record<GraphicsQuality, QualityProfile>> = Object.freeze({
+  high: Object.freeze({
+    id: 'high',
+    label: '高画質',
+    maxPixelRatio: 2,
+    textureResolution: 256,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    bloomEnabled: true,
+    bloomStrength: 0.36,
+    moteCount: 220,
+    featherTrailMax: 36,
+  }),
+  medium: Object.freeze({
+    id: 'medium',
+    label: '標準',
+    maxPixelRatio: 1.5,
+    textureResolution: 256,
+    shadowsEnabled: true,
+    shadowMapSize: 512,
+    bloomEnabled: true,
+    bloomStrength: 0.28,
+    moteCount: 140,
+    featherTrailMax: 22,
+  }),
+  low: Object.freeze({
+    id: 'low',
+    label: '軽量',
+    maxPixelRatio: 1,
+    textureResolution: 128,
+    shadowsEnabled: false,
+    shadowMapSize: 256,
+    bloomEnabled: false,
+    bloomStrength: 0,
+    moteCount: 80,
+    featherTrailMax: 12,
+  }),
+});
+
+export function getQualityProfile(quality: GraphicsQuality): QualityProfile {
+  return QUALITY_PROFILES[quality] ?? QUALITY_PROFILES.medium;
+}
 
 /**
  * Physically calibrated HDRI radiance configuration per Sky Mood.
- * Uses high dynamic range contrast: restrained diffuse sky/shadow hemisphere
- * paired with a compact, blazing HDR sun disc so metallic gold sparkles
- * while white marble & angel robes retain crisp sculpted form without blowout.
  */
 export interface HdriMoodConfig {
   readonly id: SkyMoodId;
@@ -13,12 +73,13 @@ export interface HdriMoodConfig {
   readonly horizonHex: string;
   readonly cloudBounceHex: string;
   readonly sunHex: string;
-  readonly sunRadiance: number; // High linear HDR radiance for metallic sun glints
+  readonly sunRadiance: number;
   readonly haloLobeHex: string;
   readonly haloLobeRadiance: number;
   readonly environmentIntensity: number;
   readonly hemisphereFillIntensity: number;
   readonly pmremSigma: number;
+  readonly gradeWarmth: number;
 }
 
 export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Object.freeze({
@@ -34,6 +95,7 @@ export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Ob
     environmentIntensity: 0.82,
     hemisphereFillIntensity: 0.22,
     pmremSigma: 0.03,
+    gradeWarmth: 0.04,
   }),
   dawn: Object.freeze({
     id: 'dawn',
@@ -47,6 +109,7 @@ export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Ob
     environmentIntensity: 0.88,
     hemisphereFillIntensity: 0.18,
     pmremSigma: 0.03,
+    gradeWarmth: 0.11,
   }),
   twilight: Object.freeze({
     id: 'twilight',
@@ -60,6 +123,7 @@ export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Ob
     environmentIntensity: 0.84,
     hemisphereFillIntensity: 0.2,
     pmremSigma: 0.035,
+    gradeWarmth: 0.06,
   }),
 });
 
@@ -68,9 +132,7 @@ export function getHdriMoodConfig(mood: SkyMoodId): HdriMoodConfig {
 }
 
 /**
- * Cached procedural HDRI PMREM manager.
- * Bakes each Sky Mood environment map ONCE on demand (~8ms), then serves the
- * prefiltered cubemap from GPU cache with 0ms/frame runtime overhead.
+ * Cached procedural HDRI PMREM manager (0ms/frame after initial ~8ms bake).
  */
 export class CelestialHdriManager {
   private readonly pmrem: THREE.PMREMGenerator;
@@ -88,7 +150,6 @@ export class CelestialHdriManager {
     const cfg = getHdriMoodConfig(mood);
     const envScene = new THREE.Scene();
 
-    // 1. Physically restrained HDR sky sphere for sculpted warm-key / cool-shadow contrast
     const skyGeo = new THREE.SphereGeometry(50, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
@@ -118,11 +179,8 @@ export class CelestialHdriManager {
         }
       `,
     });
-    const skyMesh = new THREE.Mesh(skyGeo, skyMat);
-    envScene.add(skyMesh);
+    envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-    // 2. Compact, blazing HDR Sun Disc aligned with world sun (85, 110, -60)
-    // Drives crisp golden metallic glints without overexposing white marble diffuse surfaces
     const sunColor = new THREE.Color(cfg.sunHex).multiplyScalar(cfg.sunRadiance);
     const sunGeo = new THREE.SphereGeometry(4.4, 16, 12);
     const sunMat = new THREE.MeshBasicMaterial({ color: sunColor, toneMapped: false });
@@ -130,7 +188,6 @@ export class CelestialHdriManager {
     sunDisc.position.set(22, 26, -16);
     envScene.add(sunDisc);
 
-    // 3. Subtle horizon specular rim ring so metallic gold trims catch grazing reflections
     const lobeColor = new THREE.Color(cfg.haloLobeHex).multiplyScalar(cfg.haloLobeRadiance);
     const lobeGeo = new THREE.TorusGeometry(28, 1.2, 8, 32);
     const lobeMat = new THREE.MeshBasicMaterial({ color: lobeColor, toneMapped: false });
@@ -139,7 +196,6 @@ export class CelestialHdriManager {
     horizonLobe.position.y = 3.5;
     envScene.add(horizonLobe);
 
-    // Bake HDR PMREM cubemap once and dispose temporary scene resources immediately
     const renderTarget = this.pmrem.fromScene(envScene, cfg.pmremSigma);
     skyGeo.dispose();
     skyMat.dispose();
@@ -152,10 +208,6 @@ export class CelestialHdriManager {
     return renderTarget.texture;
   }
 
-  getCachedMoodCount(): number {
-    return this.cache.size;
-  }
-
   dispose(): void {
     for (const rt of this.cache.values()) {
       rt.dispose();
@@ -163,4 +215,131 @@ export class CelestialHdriManager {
     this.cache.clear();
     this.pmrem.dispose();
   }
+}
+
+/**
+ * Zelda-inspired Celestial Color Grading & Velocity Radial Motion Blur ShaderPass.
+ * Combines warm sunlit highlights, cool azure shadow cohesion, gentle edge vignette,
+ * and dynamic radial motion blur when flying/dashing at high speed.
+ */
+export const CelestialGradeAndBlurShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uWarmth: { value: 0.05 },
+    uMotionBlur: { value: 0.0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uWarmth;
+    uniform float uMotionBlur;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 toCenter = vec2(0.5) - vUv;
+      float dist = length(toCenter);
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+
+      // Subtle radial velocity motion blur during high-speed flight & dash
+      if (uMotionBlur > 0.005) {
+        vec2 stepVec = toCenter * uMotionBlur * dist * 0.045;
+        vec3 acc = col * 0.4;
+        acc += texture2D(tDiffuse, vUv + stepVec).rgb * 0.25;
+        acc += texture2D(tDiffuse, vUv + stepVec * 2.0).rgb * 0.2;
+        acc += texture2D(tDiffuse, vUv + stepVec * 3.0).rgb * 0.15;
+        col = acc;
+      }
+
+      // Filmic Split-Tone Color Grading: golden sunlit highs + luminous cool-azure shadows
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      vec3 shadowTint = vec3(0.95, 0.98, 1.04);
+      vec3 highlightTint = vec3(1.0 + uWarmth, 1.0 + uWarmth * 0.45, 1.0 - uWarmth * 0.45);
+      col *= mix(shadowTint, highlightTint, smoothstep(0.15, 0.85, luma));
+
+      // Gentle saturation boost for painterly Zelda vibrancy
+      vec3 gray = vec3(luma);
+      col = mix(gray, col, 1.12);
+
+      // Soft atmospheric vignette framing
+      float vig = smoothstep(0.96, 0.36, dist);
+      col *= mix(0.86, 1.0, vig);
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+
+export function detectSoftwareRenderer(renderer: THREE.WebGLRenderer): boolean {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    if (ext) {
+      const info = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+      if (/SwiftShader|llvmpipe|Software|Basic Render|Mesa OffScreen|Google.*Swift|ANGLE \(Google\b/i.test(info)) {
+        return true;
+      }
+    }
+    const basic = String(gl.getParameter(gl.RENDERER) || '');
+    return /SwiftShader|llvmpipe|Software/i.test(basic);
+  } catch {
+    return false;
+  }
+}
+
+export interface CelestialPostPipeline {
+  composer: EffectComposer;
+  bloomPass: UnrealBloomPass;
+  gradePass: ShaderPass;
+  resize: (width: number, height: number) => void;
+  dispose: () => void;
+}
+
+export function createPostProcessingPipeline(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  width: number,
+  height: number,
+  profile: QualityProfile,
+): CelestialPostPipeline {
+  const composer = new EffectComposer(renderer);
+  const renderPass = new RenderPass(scene, camera);
+  composer.addPass(renderPass);
+
+  // Half-resolution bloom across all presets: visually identical soft glow at 4x lower fill-rate!
+  const bloomScale = 0.5;
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(Math.max(1, width * bloomScale), Math.max(1, height * bloomScale)),
+    profile.bloomStrength,
+    0.55,
+    0.88, // Selective threshold: only halos, sunbeams, crystals, rose window & spells bloom!
+  );
+  bloomPass.enabled = profile.bloomEnabled;
+  composer.addPass(bloomPass);
+
+  const gradePass = new ShaderPass(CelestialGradeAndBlurShader);
+  composer.addPass(gradePass);
+
+  const outputPass = new OutputPass();
+  composer.addPass(outputPass);
+
+  return {
+    composer,
+    bloomPass,
+    gradePass,
+    resize: (w: number, h: number) => {
+      composer.setSize(w, h);
+      bloomPass.resolution.set(Math.max(1, w * bloomScale), Math.max(1, h * bloomScale));
+    },
+    dispose: () => {
+      bloomPass.dispose();
+      composer.dispose();
+    },
+  };
 }
