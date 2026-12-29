@@ -20,6 +20,7 @@
      - **Pitfall #8**: `create-next-app` 既定の `.gitignore` は `.env*` で `.env.example` まで除外する → 必ず `!.env.example` を明記する
      - **Pitfall #9**: サンドボックス／オフライン環境での `next/font/google` ビルド失敗 → ローカル／システム和文明朝・ゴシックフォールバックまたはセルフホストフォントを採用し、外部ネットワーク非依存でビルド可能にする
      - **Pitfall #10**: Next.js 16（Cache Components有効時）では Client Component の初期レンダー内 `Date.now()` がプリレンダーエラーになる → 初期値は `0` とし、`useEffect` やタイマー内で更新する
+     - **Pitfall #11**: Remote Agents（クラウドVM）上の `localhost` URL はユーザーのPC・スマホブラウザから開けない → 非公開のまま試遊させる場合は、`localhost` の `.url.json` ではなく外部CDN非依存の自己完結型 `.html` アーティファクト（`UserFacing: true`）を生成して提供する
 3. **小ステップ実装＋自動検証ゲート（改善案C由来）**
    - すべての変更後に `npm run typecheck && npm run test && npm run lint && npm run build` を実行し、エラー0件かつ全テスト通過を確認してから次ステップへ進む。
 
