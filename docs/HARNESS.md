@@ -21,6 +21,7 @@
      - **Pitfall #9**: サンドボックス／オフライン環境での `next/font/google` ビルド失敗 → ローカル／システム和文明朝・ゴシックフォールバックまたはセルフホストフォントを採用し、外部ネットワーク非依存でビルド可能にする
      - **Pitfall #10**: Next.js 16（Cache Components有効時）では Client Component の初期レンダー内 `Date.now()` がプリレンダーエラーになる → 初期値は `0` とし、`useEffect` やタイマー内で更新する
      - **Pitfall #11**: Remote Agents（クラウドVM）上の `localhost` URL はユーザーのPC・スマホブラウザから開けない → 非公開のまま試遊させる場合は、`localhost` の `.url.json` ではなく外部CDN非依存の自己完結型 `.html` アーティファクト（`UserFacing: true`）を生成して提供する
+     - **Pitfall #12**: プロシージャルHDRIの空ドーム拡散輝度を1.0以上にすると白大理石や白ローブが白飛びして輪郭が消える → **太陽ディスクのみ高輝度HDR（8〜11×）＋空/地面バウンスは0.3〜0.68×に抑制＋`environmentIntensity <= 0.9`＋`hemisphereFill <= 0.25`** の高ダイナミックレンジ比にして金属反射と白物体の立体感を両立する
 3. **小ステップ実装＋自動検証ゲート（改善案C由来）**
    - すべての変更後に `npm run typecheck && npm run test && npm run lint && npm run build` を実行し、エラー0件かつ全テスト通過を確認してから次ステップへ進む。
 4. **3D・ビジュアル表現 12技法ステップ適用 & 軽量化標準（全プロジェクト共通標準）**

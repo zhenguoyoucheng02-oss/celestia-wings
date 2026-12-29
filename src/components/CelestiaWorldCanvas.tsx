@@ -37,6 +37,7 @@ import {
 import { pollGamepad, type ControlScheme } from '@/game/inputMap';
 import type { CastEffectDescriptor, WingStyle } from '@/game/progression';
 import { celestialAudio } from '@/game/soundFx';
+import { CelestialHdriManager, getHdriMoodConfig } from '@/game/visualPipeline';
 
 export interface TouchInputRef {
   moveX: number;
@@ -241,7 +242,7 @@ export default function CelestiaWorldCanvas({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 0.96;
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -255,15 +256,25 @@ export default function CelestiaWorldCanvas({
       600,
     );
 
-    // Radiant celestial lighting
-    const hemiLight = new THREE.HemisphereLight('#ffffff', '#94c5f8', 1.15);
+    // Radiant celestial lighting + Step 1: Procedural Celestial HDRI (PMREM IBL)
+    const hdriManager = new CelestialHdriManager(renderer);
+    let appliedHdriMood: SkyMoodId = skyMoodRef.current;
+    const initialHdriCfg = getHdriMoodConfig(appliedHdriMood);
+    scene.environment = hdriManager.getEnvironmentTexture(appliedHdriMood);
+    scene.environmentIntensity = initialHdriCfg.environmentIntensity;
+
+    const hemiLight = new THREE.HemisphereLight(
+      '#ffffff',
+      '#94c5f8',
+      initialHdriCfg.hemisphereFillIntensity,
+    );
     scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight('#fff6db', 2.0);
     sunLight.position.set(85, 110, -60);
     scene.add(sunLight);
 
-    const rimLight = new THREE.DirectionalLight('#93c5fd', 0.65);
+    const rimLight = new THREE.DirectionalLight('#93c5fd', 0.45);
     rimLight.position.set(-70, 40, 80);
     scene.add(rimLight);
 
@@ -956,8 +967,23 @@ export default function CelestiaWorldCanvas({
       elapsed += dt;
       fpsSmooth = fpsSmooth * 0.9 + (1 / dt) * 0.1;
 
-      // Smoothly transition sky mood colors (Noon / Golden Dawn / Prism Twilight)
+      // Smoothly transition sky mood colors & cached HDRI IBL (Noon / Golden Dawn / Prism Twilight)
       const moodPreset = SKY_MOODS[skyMoodRef.current];
+      const hdriCfg = getHdriMoodConfig(skyMoodRef.current);
+      if (appliedHdriMood !== skyMoodRef.current) {
+        appliedHdriMood = skyMoodRef.current;
+        scene.environment = hdriManager.getEnvironmentTexture(appliedHdriMood);
+      }
+      scene.environmentIntensity = THREE.MathUtils.lerp(
+        scene.environmentIntensity,
+        hdriCfg.environmentIntensity,
+        dt * 2.5,
+      );
+      hemiLight.intensity = THREE.MathUtils.lerp(
+        hemiLight.intensity,
+        hdriCfg.hemisphereFillIntensity,
+        dt * 2.5,
+      );
       targetTopColor.set(moodPreset.top);
       targetMidColor.set(moodPreset.mid);
       targetHorizonColor.set(moodPreset.horizon);
@@ -1545,6 +1571,7 @@ export default function CelestiaWorldCanvas({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('resize', onResize);
+      hdriManager.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
