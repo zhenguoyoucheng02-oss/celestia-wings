@@ -1134,10 +1134,11 @@ export function createLayeredCloudSystem(isSoftwareGpu: boolean): LayeredCloudSy
   }
 
   const dummy = new THREE.Object3D();
+  const whiteColor = new THREE.Color('#ffffff');
 
   const update = (elapsed: number, cameraPos: THREE.Vector3, tintColor: THREE.Color) => {
     lowerMat.color.copy(tintColor);
-    highMat.color.copy(tintColor).lerp(new THREE.Color('#ffffff'), 0.45);
+    highMat.color.copy(tintColor).lerp(whiteColor, 0.45);
 
     for (let i = 0; i < lowerItems.length; i++) {
       const c = lowerItems[i];

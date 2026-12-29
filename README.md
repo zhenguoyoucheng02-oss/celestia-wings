@@ -82,17 +82,22 @@ npm run build       # 本番ビルド検証
 
 ---
 
-## デプロイ方法（Vercel・公開準備手順）
+## デプロイ構成・環境運用（GitHub + Vercel・無料枠）
 
-> **注意**: 本リポジトリは公開準備（`vercel.json`・本番ビルド検証済み）まで完了していますが、指示があるまで実際の公開・デプロイは実行していません。
+本プロジェクトは GitHub ブランチと Vercel を連携し、**本番環境** と **テスト環境（普段プレイ用）** を分離して運用しています：
 
-公開する準備ができたら、以下の手順で全世界へ公開できます：
+- **テスト環境（Preview / 普段プレイ＆検証用）**: `test` ブランチ
+  - URL: https://celestia-wings-git-test-zhenguoyoucheng02-oss-projects.vercel.app
+  - 新機能や最適化はまず `test` ブランチへ push して動作確認します。
+- **本番環境（Production）**: `main` ブランチ
+  - URL: https://celestia-wings.vercel.app
+  - テスト環境で確認完了後、指示に基づき `main` へマージして反映します。
 
-1. 本リポジトリを **GitHub** へ Push します。
-2. [Vercel](https://vercel.com/) にサインインし、**Add New... → Project** から該当の GitHub リポジトリをインポートします。
-3. Framework Preset に **Next.js** が自動検出されていることを確認します（`vercel.json` 設定済み）。
-4. **Environment Variables** に `.env.example` の項目（必要に応じて `NEXT_PUBLIC_APP_NAME` 等）を設定します。
-5. **Deploy** をクリックすると、HTTPS の公開URLが発行され、PC・スマホ・PS5 DualSense環境から即座にプレイ可能になります。
+### 再セットアップ・環境変数手順
+
+1. Vercel で GitHub リポジトリ `zhenguoyoucheng02-oss/celestia-wings` をインポートします（Framework Preset: **Next.js**、`vercel.json` 設定済み）。
+2. **Environment Variables** に `.env.example` の項目（必要に応じて `NEXT_PUBLIC_APP_NAME` 等）を設定します。
+3. **`test` ブランチ** に push するとテスト環境URLが自動更新され、**`main` ブランチ** にマージ＆push すると本番環境URLが更新されます。
 
 ---
 

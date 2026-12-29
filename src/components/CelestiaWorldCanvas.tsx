@@ -156,9 +156,11 @@ interface ActiveVfx {
 
 interface FallingFeather {
   mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
+  active: boolean;
 }
 
 function npcIdToArchetype(id: string): CharacterArchetype {
@@ -288,7 +290,7 @@ export default function CelestiaWorldCanvas({
     // Technique #4: Soft Shadows (PCFSoftShadowMap on GPU, fast BasicShadowMap on software fallback)
     renderer.shadowMap.enabled = profile.shadowsEnabled;
     renderer.shadowMap.type = isSoftwareGpu ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
-    if (useFastRenderPath && profile.shadowsEnabled) {
+    if (profile.shadowsEnabled) {
       renderer.shadowMap.autoUpdate = false;
       renderer.shadowMap.needsUpdate = true;
     }
@@ -363,6 +365,8 @@ export default function CelestiaWorldCanvas({
 
     let frameCounter = 0;
     let slowFrameStreak = 0;
+    let hwSlowStreak = 0;
+    let hwVerySlowStreak = 0;
     let softwarePaced = isSoftwareGpu;
     if (isSoftwareGpu) {
       sunLight.castShadow = false;
@@ -370,21 +374,43 @@ export default function CelestiaWorldCanvas({
     }
     const renderFrame = (realFrameMs: number) => {
       frameCounter++;
-      if (frameCounter > 2 && realFrameMs > 24) {
-        softwarePaced = true;
-      }
-      if (frameCounter > 2 && realFrameMs > 45) {
-        slowFrameStreak++;
-        if (slowFrameStreak >= 2) {
-          if (!useFastRenderPath || renderer.shadowMap.enabled) {
+      if (isSoftwareGpu) {
+        if (frameCounter > 2 && realFrameMs > 24) {
+          softwarePaced = true;
+        }
+        if (frameCounter > 2 && realFrameMs > 45) {
+          slowFrameStreak++;
+          if (slowFrameStreak >= 2) {
             useFastRenderPath = true;
             sunLight.castShadow = false;
             renderer.shadowMap.enabled = false;
             renderer.setPixelRatio(1);
           }
+        } else if (realFrameMs < 20) {
+          slowFrameStreak = 0;
         }
-      } else if (realFrameMs < 20) {
-        slowFrameStreak = 0;
+      } else if (frameCounter > 15) {
+        if (realFrameMs > 24) {
+          hwSlowStreak++;
+          if (hwSlowStreak >= 12) {
+            useFastRenderPath = true;
+            renderer.setPixelRatio(1);
+          }
+        } else if (realFrameMs < 18) {
+          hwSlowStreak = 0;
+        }
+        if (realFrameMs > 38) {
+          hwVerySlowStreak++;
+          if (hwVerySlowStreak >= 16 && renderer.shadowMap.enabled) {
+            sunLight.castShadow = false;
+            renderer.shadowMap.enabled = false;
+          }
+        } else if (realFrameMs < 22) {
+          hwVerySlowStreak = 0;
+        }
+      }
+      if (renderer.shadowMap.enabled) {
+        renderer.shadowMap.needsUpdate = frameCounter % 2 === 0;
       }
       if (useFastRenderPath || !post) {
         renderer.render(scene, camera);
@@ -492,7 +518,7 @@ export default function CelestiaWorldCanvas({
     scene.add(motes);
 
     const featherTrailGeo = new THREE.PlaneGeometry(0.32, 0.52);
-    const featherTrailMat = new THREE.MeshBasicMaterial({
+    const featherTrailBaseMat = new THREE.MeshBasicMaterial({
       color: '#fffbeb',
       map: textures.featherAlpha,
       transparent: true,
@@ -502,6 +528,20 @@ export default function CelestiaWorldCanvas({
       blending: THREE.AdditiveBlending,
     });
     const fallingFeathers: FallingFeather[] = [];
+    for (let i = 0; i < profile.featherTrailMax; i++) {
+      const mat = featherTrailBaseMat.clone();
+      const mesh = new THREE.Mesh(featherTrailGeo, mat);
+      mesh.visible = false;
+      scene.add(mesh);
+      fallingFeathers.push({
+        mesh,
+        mat,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1.6,
+        active: false,
+      });
+    }
     let featherSpawnTimer = 0;
 
     // Target Lock-On Indicator Ring
@@ -1034,16 +1074,19 @@ export default function CelestiaWorldCanvas({
     };
 
     const onKeyUp = (e: KeyboardEvent) => keys.delete(e.code);
+    let cameraPointerId: number | null = null;
     const onPointerDown = (e: PointerEvent) => {
       if (modeRef.current !== 'play' || pausedRef.current) return;
-      if (e.button === 0 && e.pointerType === 'mouse') {
+      if (cameraPointerId === null && (e.pointerType !== 'mouse' || e.button === 0)) {
+        cameraPointerId = e.pointerId;
         isDraggingCamera = true;
         lastPointerX = e.clientX;
         lastPointerY = e.clientY;
+        if (e.pointerType === 'touch') activeScheme = 'touch';
       }
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (!isDraggingCamera || modeRef.current !== 'play' || pausedRef.current) return;
+      if (!isDraggingCamera || e.pointerId !== cameraPointerId || modeRef.current !== 'play' || pausedRef.current) return;
       const dx = e.clientX - lastPointerX;
       const dy = e.clientY - lastPointerY;
       lastPointerX = e.clientX;
@@ -1051,8 +1094,11 @@ export default function CelestiaWorldCanvas({
       cameraYaw -= dx * 0.0055;
       cameraPitch = Math.max(-0.22, Math.min(0.92, cameraPitch + dy * 0.0045));
     };
-    const onPointerUp = () => {
-      isDraggingCamera = false;
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerId === cameraPointerId) {
+        isDraggingCamera = false;
+        cameraPointerId = null;
+      }
     };
     const onWheel = (e: WheelEvent) => {
       if (modeRef.current !== 'play' || pausedRef.current) return;
@@ -1065,6 +1111,7 @@ export default function CelestiaWorldCanvas({
     renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
     const onResize = () => {
       if (!container) return;
@@ -1076,12 +1123,27 @@ export default function CelestiaWorldCanvas({
       post?.resize(w, h);
     };
     window.addEventListener('resize', onResize);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => onResize()) : null;
+    resizeObserver?.observe(container);
 
     const targetTopColor = new THREE.Color();
     const targetMidColor = new THREE.Color();
     const targetHorizonColor = new THREE.Color();
     const targetFogColor = new THREE.Color();
     const targetSunColor = new THREE.Color();
+    const abyssFogCol = new THREE.Color('#8e7db8');
+    const abyssSunCol = new THREE.Color('#e2b8ff');
+    const sancFogCol = new THREE.Color('#d8f3dc');
+    const sancSunCol = new THREE.Color('#fff1b8');
+    const camForward = new THREE.Vector3();
+    const camRight = new THREE.Vector3();
+    const moveDir = new THREE.Vector3();
+    const skyRingFwd = new THREE.Vector3();
+    const enemyToPlayer = new THREE.Vector3();
+    const desiredCamPos = new THREE.Vector3();
+    let cachedHarmonizedRef: readonly string[] | null = null;
+    let cachedHarmonizedSet = new Set<string>();
 
     let animId = 0;
     let timerId = 0;
@@ -1154,11 +1216,11 @@ export default function CelestiaWorldCanvas({
         }
       }
       if (nearestTheme === 'abyssal' && nearestDistSq < 1900) {
-        targetFogColor.lerp(new THREE.Color('#8e7db8'), 0.48);
-        targetSunColor.lerp(new THREE.Color('#e2b8ff'), 0.35);
+        targetFogColor.lerp(abyssFogCol, 0.48);
+        targetSunColor.lerp(abyssSunCol, 0.35);
       } else if (nearestTheme === 'sanctuary' && nearestDistSq < 1800) {
-        targetFogColor.lerp(new THREE.Color('#d8f3dc'), 0.32);
-        targetSunColor.lerp(new THREE.Color('#fff1b8'), 0.25);
+        targetFogColor.lerp(sancFogCol, 0.32);
+        targetSunColor.lerp(sancSunCol, 0.25);
       }
       const altFogDensity =
         playerPos.y < 2
@@ -1242,11 +1304,14 @@ export default function CelestiaWorldCanvas({
       }
 
       for (const ring of skyRingEntries) ring.mesh.rotation.z += dt * 0.75;
-      const harmonizedSet = new Set(harmonizedShrinesRef.current);
+      if (cachedHarmonizedRef !== harmonizedShrinesRef.current) {
+        cachedHarmonizedRef = harmonizedShrinesRef.current;
+        cachedHarmonizedSet = new Set(cachedHarmonizedRef);
+      }
       for (const s of shrineEntries) {
         s.crystal.rotation.y += dt * 1.2;
         s.crystal.position.y = 3.15 + Math.sin(elapsed * 2.4) * 0.2;
-        s.beacon.visible = !harmonizedSet.has(s.def.id);
+        s.beacon.visible = !cachedHarmonizedSet.has(s.def.id);
       }
 
       motes.rotation.y += dt * 0.015;
@@ -1382,9 +1447,10 @@ export default function CelestiaWorldCanvas({
         const jumpHeld = keys.has('Space') || gp.jumpHeld || touch.jumpHeld;
         const descendHeld = keys.has('KeyC') || keys.has('ControlLeft') || gp.descendHeld;
 
-        const camForward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
-        const camRight = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
-        const moveDir = new THREE.Vector3()
+        camForward.set(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
+        camRight.set(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
+        moveDir
+          .set(0, 0, 0)
           .addScaledVector(camForward, inputY)
           .addScaledVector(camRight, inputX);
 
@@ -1465,46 +1531,48 @@ export default function CelestiaWorldCanvas({
           );
         }
 
-        // Emit trailing luminous wing feathers while flying or dashing (Technique #2)
+        // Emit trailing luminous wing feathers while flying or dashing (Technique #2, zero-GC pool)
         if (isFlying || horizSpeed > 14) {
           featherSpawnTimer -= dt;
-          if (featherSpawnTimer <= 0 && fallingFeathers.length < profile.featherTrailMax) {
-            featherSpawnTimer = 0.08;
-            const fm = new THREE.Mesh(featherTrailGeo, featherTrailMat.clone());
-            fm.position.set(
-              playerPos.x + (Math.random() - 0.5) * 1.4,
-              playerPos.y + 1.3 + (Math.random() - 0.5) * 0.5,
-              playerPos.z + (Math.random() - 0.5) * 1.4,
-            );
-            fm.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-            scene.add(fm);
-            fallingFeathers.push({
-              mesh: fm,
-              vel: new THREE.Vector3(
-                (Math.random() - 0.5) * 1.5,
-                -1.1 - Math.random() * 0.8,
-                (Math.random() - 0.5) * 1.5,
-              ),
-              life: 1.6,
-              maxLife: 1.6,
-            });
+          if (featherSpawnTimer <= 0) {
+            for (let i = 0; i < fallingFeathers.length; i++) {
+              const slot = fallingFeathers[i];
+              if (!slot.active) {
+                featherSpawnTimer = 0.08;
+                slot.active = true;
+                slot.life = 1.6;
+                slot.maxLife = 1.6;
+                slot.mesh.position.set(
+                  playerPos.x + (Math.random() - 0.5) * 1.4,
+                  playerPos.y + 1.3 + (Math.random() - 0.5) * 0.5,
+                  playerPos.z + (Math.random() - 0.5) * 1.4,
+                );
+                slot.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+                slot.vel.set(
+                  (Math.random() - 0.5) * 1.5,
+                  -1.1 - Math.random() * 0.8,
+                  (Math.random() - 0.5) * 1.5,
+                );
+                slot.mat.opacity = 0.9;
+                slot.mesh.visible = true;
+                break;
+              }
+            }
           }
         }
-        for (let i = fallingFeathers.length - 1; i >= 0; i--) {
+        for (let i = 0; i < fallingFeathers.length; i++) {
           const ff = fallingFeathers[i];
+          if (!ff.active) continue;
           ff.life -= dt;
+          if (ff.life <= 0) {
+            ff.active = false;
+            ff.mesh.visible = false;
+            continue;
+          }
           ff.mesh.position.addScaledVector(ff.vel, dt);
           ff.mesh.rotation.y += dt * 2.2;
           ff.mesh.rotation.x += dt * 1.5;
-          (ff.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(
-            0,
-            (ff.life / ff.maxLife) * 0.9,
-          );
-          if (ff.life <= 0) {
-            scene.remove(ff.mesh);
-            (ff.mesh.material as THREE.Material).dispose();
-            fallingFeathers.splice(i, 1);
-          }
+          ff.mat.opacity = (ff.life / ff.maxLife) * 0.9;
         }
 
         // Sky-Ring Check
@@ -1515,8 +1583,8 @@ export default function CelestiaWorldCanvas({
             if (res.ok && res.ring) {
               ringCooldownMap = res.nextCooldownMap;
               speedBuffTimer = Math.max(speedBuffTimer, res.ring.boostSec);
-              const fwd = new THREE.Vector3(Math.sin(playerYaw), 0.18, Math.cos(playerYaw)).normalize();
-              playerVel.addScaledVector(fwd, 20);
+              skyRingFwd.set(Math.sin(playerYaw), 0.18, Math.cos(playerYaw)).normalize();
+              playerVel.addScaledVector(skyRingFwd, 20);
               celestialAudio.playSkyRing();
               skyRingCallbackRef.current(res.ring.etherGain);
             }
@@ -1722,12 +1790,12 @@ export default function CelestiaWorldCanvas({
 
           const aggroRange = enemy.template.isBoss ? 25 : 16;
           if (distToPlayer < aggroRange) {
-            const toPlayer = playerPos.clone().sub(pos);
-            toPlayer.y = 0;
-            if (toPlayer.length() > 3.0) {
-              toPlayer.normalize();
-              pos.addScaledVector(toPlayer, enemy.template.speed * dt * enemyTimeScale);
-              enemy.rig.root.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
+            enemyToPlayer.copy(playerPos).sub(pos);
+            enemyToPlayer.y = 0;
+            if (enemyToPlayer.length() > 3.0) {
+              enemyToPlayer.normalize();
+              pos.addScaledVector(enemyToPlayer, enemy.template.speed * dt * enemyTimeScale);
+              enemy.rig.root.rotation.y = Math.atan2(enemyToPlayer.x, enemyToPlayer.z);
             }
             const surf = getSurfaceHeightAt(pos.x, pos.z);
             if (surf !== null) pos.y = surf + 0.25;
@@ -1833,12 +1901,21 @@ export default function CelestiaWorldCanvas({
         }
       }
 
-      // Spring-damped heroic camera (speed-reactive FOV, terrain avoidance, landing impact & KeyV close-up)
+      // Spring-damped heroic camera (speed-reactive FOV, portrait iPad framing, terrain avoidance & KeyV close-up)
       const currentHorizSpeed = Math.hypot(playerVel.x, playerVel.z);
       const speedLagDist = isFlying ? Math.min(1.6, currentHorizSpeed * 0.06) : Math.min(0.6, currentHorizSpeed * 0.03);
-      cameraDist = THREE.MathUtils.lerp(cameraDist, targetCameraDist + speedLagDist, Math.min(1, dt * 8));
+      const aspect = camera.aspect;
+      const portraitFovBoost = aspect < 1 ? Math.min(13, (1 / Math.max(0.5, aspect) - 1) * 17) : 0;
+      const portraitDistBoost = aspect < 1 && targetCameraDist > 5.5 ? 1.15 : 0;
+      cameraDist = THREE.MathUtils.lerp(
+        cameraDist,
+        targetCameraDist + portraitDistBoost + speedLagDist,
+        Math.min(1, dt * 8),
+      );
 
-      const targetFov = 56 + (isFlying || currentHorizSpeed > 13 ? Math.min(8.5, Math.max(0, currentHorizSpeed - 11) * 0.65) : 0);
+      const speedFovBoost =
+        isFlying || currentHorizSpeed > 13 ? Math.min(8.5, Math.max(0, currentHorizSpeed - 11) * 0.65) : 0;
+      const targetFov = 56 + portraitFovBoost + speedFovBoost;
       const nextFov = stepSpring(camFovSpring, targetFov, 55, 10, dt);
       if (Math.abs(camera.fov - nextFov) > 0.05) {
         camera.fov = nextFov;
@@ -1848,7 +1925,7 @@ export default function CelestiaWorldCanvas({
       if (camShakeTimer > 0) camShakeTimer = Math.max(0, camShakeTimer - dt);
       const shakeOffsetY = camShakeTimer > 0 ? Math.sin(camShakeTimer * 55) * camShakeTimer * 0.55 : 0;
 
-      const desiredCamPos = new THREE.Vector3(
+      desiredCamPos.set(
         playerPos.x + Math.sin(cameraYaw) * Math.cos(cameraPitch) * cameraDist,
         playerPos.y + 1.55 + (cameraDist / 8.2) * 0.65 + Math.sin(cameraPitch) * cameraDist,
         playerPos.z + Math.cos(cameraYaw) * Math.cos(cameraPitch) * cameraDist,
@@ -1944,12 +2021,14 @@ export default function CelestiaWorldCanvas({
       renderer.domElement.removeEventListener('wheel', onWheel);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('resize', onResize);
+      resizeObserver?.disconnect();
       for (const ff of fallingFeathers) {
-        (ff.mesh.material as THREE.Material).dispose();
+        ff.mat.dispose();
       }
       featherTrailGeo.dispose();
-      featherTrailMat.dispose();
+      featherTrailBaseMat.dispose();
       post?.dispose();
       cloudSystem.dispose();
       textures.dispose();
@@ -1972,5 +2051,5 @@ export default function CelestiaWorldCanvas({
     );
   }
 
-  return <div ref={containerRef} className="fixed inset-0 z-0 cursor-grab active:cursor-grabbing" />;
+  return <div ref={containerRef} className="fixed inset-0 z-0 touch-none cursor-grab active:cursor-grabbing" />;
 }

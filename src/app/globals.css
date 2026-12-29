@@ -43,11 +43,9 @@ body {
 .marble-panel {
   background: linear-gradient(
     145deg,
-    rgba(255, 253, 248, 0.92),
-    rgba(241, 247, 255, 0.84)
+    rgba(255, 253, 248, 0.95),
+    rgba(240, 247, 255, 0.91)
   );
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(201, 151, 59, 0.38);
   box-shadow:
     0 12px 36px rgba(15, 38, 74, 0.22),
@@ -57,11 +55,9 @@ body {
 .marble-panel-dark {
   background: linear-gradient(
     155deg,
-    rgba(16, 35, 66, 0.82),
-    rgba(24, 52, 92, 0.72)
+    rgba(15, 33, 64, 0.91),
+    rgba(22, 48, 86, 0.86)
   );
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(245, 211, 122, 0.34);
   box-shadow:
     0 10px 30px rgba(8, 22, 46, 0.38),
@@ -96,6 +92,23 @@ body {
 }
 
 /* Custom sleek scrollbar for Grimoire & Ability Picker */
+.celestial-scroll {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.safe-hud-top {
+  padding-top: max(0.625rem, env(safe-area-inset-top));
+  padding-left: max(0.625rem, env(safe-area-inset-left));
+  padding-right: max(0.625rem, env(safe-area-inset-right));
+}
+
+.safe-hud-bottom {
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+  padding-left: max(0.625rem, env(safe-area-inset-left));
+  padding-right: max(0.625rem, env(safe-area-inset-right));
+}
+
 .celestial-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;

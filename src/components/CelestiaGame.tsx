@@ -57,7 +57,11 @@ import {
   type SkyShrineDef,
 } from '@/game/worldSystems';
 import { celestialAudio } from '@/game/soundFx';
-import { QUALITY_PROFILES, type GraphicsQuality } from '@/game/visualPipeline';
+import {
+  QUALITY_PROFILES,
+  detectTouchOrTabletDevice,
+  type GraphicsQuality,
+} from '@/game/visualPipeline';
 
 const SAVE_STORAGE_KEY = 'celestia_wings_save_v1';
 
@@ -140,8 +144,12 @@ export default function CelestiaGame() {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      if (window.matchMedia('(pointer: coarse)').matches) {
+      if (detectTouchOrTabletDevice()) {
         setShowTouchPad(true);
+        const envQ = process.env.NEXT_PUBLIC_DEFAULT_GRAPHICS;
+        if (envQ !== 'high' && envQ !== 'medium' && envQ !== 'low') {
+          setQuality('medium');
+        }
       }
       try {
         const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
@@ -555,9 +563,9 @@ export default function CelestiaGame() {
       {screen === 'play' && gameState && (
         <>
           {/* Top Bar */}
-          <div className="pointer-events-none fixed top-0 right-0 left-0 z-30 flex items-start justify-between gap-2 p-2.5 sm:p-4">
+          <div className="safe-hud-top pointer-events-none fixed top-0 right-0 left-0 z-30 flex items-start justify-between gap-2 p-2.5 sm:p-4">
             {/* Top-Left: Angel Status & Story Objective */}
-            <div className="pointer-events-auto flex max-w-[68vw] flex-col gap-2 sm:max-w-sm">
+            <div className="pointer-events-auto flex w-56 flex-col gap-2 sm:w-64 lg:w-80">
               <div className="marble-panel-dark rounded-2xl px-3 py-2.5 text-white sm:px-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                   <div className="flex min-w-0 items-center gap-1.5">
@@ -623,11 +631,17 @@ export default function CelestiaGame() {
               </div>
 
               {/* Current Story Objective */}
-              <div className="marble-panel rounded-2xl px-3.5 py-2 text-xs text-slate-800">
-                <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-amber-800 uppercase">
-                  <Compass className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
-                    {currentChapter ? currentChapter.title : '全章クリア・自由探索＆全30能力覚醒'}
+              <div className="marble-panel rounded-2xl px-3 py-2 text-xs text-slate-800 sm:px-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold tracking-wider text-amber-800 uppercase">
+                  <div className="flex min-w-0 items-center gap-1">
+                    <Compass className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {currentChapter ? currentChapter.title : '全章クリア・自由探索＆全30能力覚醒'}
+                    </span>
+                  </div>
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-900/10 px-2 py-0.5 text-[10px] font-semibold text-sky-900 normal-case xl:hidden">
+                    {telemetry.currentIslandName}
+                    {telemetry.isFlying ? ' ・飛翔中' : ''}
                   </span>
                 </div>
                 <p className="mt-0.5 leading-snug text-slate-700">
@@ -654,8 +668,8 @@ export default function CelestiaGame() {
             </div>
 
             {/* Top-Center: Location & Enemy / Boss Bar */}
-            <div className="hidden flex-col items-center gap-2 md:flex">
-              <div className="marble-panel-dark rounded-full px-4 py-1.5 text-xs font-semibold text-amber-100">
+            <div className="hidden flex-col items-center gap-2 xl:flex">
+              <div className="marble-panel-dark rounded-full px-4 py-1.5 text-xs font-semibold text-amber-100 whitespace-nowrap">
                 {telemetry.currentIslandName} {telemetry.isFlying ? '・飛翔中' : ''}
               </div>
 
@@ -815,9 +829,9 @@ export default function CelestiaGame() {
             </div>
           )}
 
-          {/* Mobile Enemy Bar */}
+          {/* Mobile & Tablet Enemy Bar */}
           {telemetry.targetEnemy && (
-            <div className="pointer-events-none fixed top-44 left-1/2 z-20 w-64 -translate-x-1/2 md:hidden">
+            <div className="pointer-events-none fixed top-36 left-1/2 z-20 w-60 -translate-x-1/2 xl:hidden">
               <div className="marble-panel-dark rounded-xl px-3 py-1.5 text-center text-white">
                 <p className="font-serif-jp text-xs font-bold">{telemetry.targetEnemy.name}</p>
                 <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-950/80">
@@ -837,7 +851,7 @@ export default function CelestiaGame() {
 
           {/* NPC or Shrine Interact Prompt */}
           {(telemetry.nearbyNpc || telemetry.nearbyShrine) && !anyModalOpen && (
-            <div className="fixed bottom-28 left-1/2 z-30 -translate-x-1/2">
+            <div className="fixed bottom-36 left-1/2 z-30 -translate-x-1/2 md:bottom-28">
               {telemetry.nearbyNpc ? (
                 <button
                   id="btn-talk-npc"
@@ -888,8 +902,8 @@ export default function CelestiaGame() {
           )}
 
           {/* Bottom Ability Hotbar (3 Equipped Slots) & Control Bar */}
-          <div className="pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex flex-col items-center gap-1.5 p-2.5 sm:p-4">
-            <div className="pointer-events-auto flex items-center gap-2 sm:gap-3">
+          <div className="safe-hud-bottom pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex flex-col items-center gap-1.5 p-2.5 sm:p-4">
+            <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5">
               {gameState.equippedSlots.map((abilityId, slotIdx) => {
                 const ability = getAbilityById(abilityId);
                 if (!ability) return null;
@@ -911,7 +925,7 @@ export default function CelestiaGame() {
                     id={`btn-cast-slot-${slotIdx}`}
                     type="button"
                     onClick={() => handleCastSlot(slotIdx)}
-                    className={`marble-panel-dark relative flex w-28 flex-col items-start overflow-hidden rounded-2xl px-3 py-2 text-left text-white transition active:scale-95 sm:w-44 sm:px-3.5 sm:py-2.5 ${
+                    className={`marble-panel-dark relative flex w-[6.4rem] flex-col items-start overflow-hidden rounded-2xl px-2.5 py-2 text-left text-white transition active:scale-95 sm:w-28 sm:px-3 md:w-32 lg:w-40 ${
                       onCooldown || noEther ? 'opacity-65' : 'hover:border-amber-300'
                     }`}
                   >
@@ -943,9 +957,11 @@ export default function CelestiaGame() {
               })}
             </div>
 
-            <div className="hidden rounded-full bg-sky-950/60 px-4 py-1 text-[11px] text-sky-100 backdrop-blur-md sm:block">
-              移動: {hints.move} ・ 飛翔: {hints.fly} ・ 疾走: {hints.dash} ・ 図鑑: {hints.grimoire} ・ 転移: ミニマップクリック
-            </div>
+            {!showTouchPad && (
+              <div className="hidden rounded-full bg-sky-950/75 px-4 py-1 text-[11px] text-sky-100 lg:block">
+                移動: {hints.move} ・ 飛翔: {hints.fly} ・ 疾走: {hints.dash} ・ 図鑑: {hints.grimoire} ・ 転移: ミニマップクリック
+              </div>
+            )}
           </div>
 
           {/* Story Dialogue Panel */}

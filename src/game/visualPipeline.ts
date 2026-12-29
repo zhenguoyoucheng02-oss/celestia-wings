@@ -25,26 +25,26 @@ export const QUALITY_PROFILES: Readonly<Record<GraphicsQuality, QualityProfile>>
   high: Object.freeze({
     id: 'high',
     label: '高画質',
-    maxPixelRatio: 2,
+    maxPixelRatio: 1.75,
     textureResolution: 256,
     shadowsEnabled: true,
     shadowMapSize: 1024,
     bloomEnabled: true,
     bloomStrength: 0.36,
-    moteCount: 220,
-    featherTrailMax: 36,
+    moteCount: 180,
+    featherTrailMax: 28,
   }),
   medium: Object.freeze({
     id: 'medium',
     label: '標準',
-    maxPixelRatio: 1.5,
+    maxPixelRatio: 1.25,
     textureResolution: 256,
     shadowsEnabled: true,
     shadowMapSize: 512,
-    bloomEnabled: true,
-    bloomStrength: 0.28,
-    moteCount: 140,
-    featherTrailMax: 22,
+    bloomEnabled: false,
+    bloomStrength: 0,
+    moteCount: 120,
+    featherTrailMax: 18,
   }),
   low: Object.freeze({
     id: 'low',
@@ -55,13 +55,21 @@ export const QUALITY_PROFILES: Readonly<Record<GraphicsQuality, QualityProfile>>
     shadowMapSize: 256,
     bloomEnabled: false,
     bloomStrength: 0,
-    moteCount: 80,
-    featherTrailMax: 12,
+    moteCount: 70,
+    featherTrailMax: 10,
   }),
 });
 
 export function getQualityProfile(quality: GraphicsQuality): QualityProfile {
   return QUALITY_PROFILES[quality] ?? QUALITY_PROFILES.medium;
+}
+
+export function detectTouchOrTabletDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse =
+    window.matchMedia?.('(pointer: coarse), (any-pointer: coarse)')?.matches ?? false;
+  const touchPoints = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0;
+  return coarse || touchPoints > 0;
 }
 
 /**

@@ -13,8 +13,6 @@ export default function TouchControlsOverlay({ touchInputRef, hasNearbyNpc }: Pr
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const joyPointerId = useRef<number | null>(null);
   const joyOrigin = useRef({ x: 0, y: 0 });
-  const lookPointerId = useRef<number | null>(null);
-  const lookLast = useRef({ x: 0, y: 0 });
   const maxRadius = 40;
 
   const handleJoyDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -52,57 +50,30 @@ export default function TouchControlsOverlay({ touchInputRef, hasNearbyNpc }: Pr
     touchInputRef.current.moveY = 0;
   };
 
-  const handleLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    lookPointerId.current = e.pointerId;
-    lookLast.current = { x: e.clientX, y: e.clientY };
-  };
-
-  const handleLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (lookPointerId.current !== e.pointerId) return;
-    touchInputRef.current.lookDeltaX += e.clientX - lookLast.current.x;
-    touchInputRef.current.lookDeltaY += e.clientY - lookLast.current.y;
-    lookLast.current = { x: e.clientX, y: e.clientY };
-  };
-
-  const handleLookUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (lookPointerId.current !== e.pointerId) return;
-    lookPointerId.current = null;
-  };
-
   return (
     <div className="pointer-events-none fixed inset-0 z-20">
-      {/* Right-half camera look drag zone */}
-      <div
-        onPointerDown={handleLookDown}
-        onPointerMove={handleLookMove}
-        onPointerUp={handleLookUp}
-        onPointerCancel={handleLookUp}
-        className="pointer-events-auto fixed top-24 right-0 bottom-36 left-1/2 touch-none"
-        aria-label="カメラ回転エリア"
-      />
-
       {/* Left Virtual Analog Joystick */}
       <div
         onPointerDown={handleJoyDown}
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
-        className="pointer-events-auto fixed bottom-24 left-4 flex h-28 w-28 touch-none items-center justify-center rounded-full border-2 border-amber-200/70 bg-sky-950/35 backdrop-blur-md sm:bottom-28 sm:left-6"
+        className="pointer-events-auto fixed bottom-24 left-3.5 flex h-24 w-24 touch-none items-center justify-center rounded-full border-2 border-amber-200/75 bg-sky-950/55 shadow-lg md:bottom-6 md:left-5 md:h-28 md:w-28"
         aria-label="移動スティック"
       >
         <div
           style={{ transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)` }}
-          className="h-12 w-12 rounded-full border border-white/80 bg-gradient-to-br from-amber-200 to-amber-400 shadow-lg"
+          className="h-11 w-11 rounded-full border border-white/80 bg-gradient-to-br from-amber-200 to-amber-400 shadow-lg md:h-12 md:w-12"
         />
       </div>
 
       {/* Right Flight / Dash / Talk Action Orbs */}
-      <div className="pointer-events-auto fixed right-4 bottom-24 flex flex-col items-end gap-2.5 sm:right-6 sm:bottom-28">
+      <div className="pointer-events-auto fixed right-3.5 bottom-24 flex touch-none flex-col items-end gap-2 md:right-5 md:bottom-6">
         {hasNearbyNpc && (
           <button
             type="button"
-            onPointerDown={() => {
+            onPointerDown={(e) => {
+              e.stopPropagation();
               touchInputRef.current.interactQueued = true;
             }}
             className="celestial-btn flex h-12 items-center gap-1.5 rounded-full px-4 text-xs font-bold"
@@ -112,20 +83,22 @@ export default function TouchControlsOverlay({ touchInputRef, hasNearbyNpc }: Pr
           </button>
         )}
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onPointerDown={() => {
+            onPointerDown={(e) => {
+              e.stopPropagation();
               touchInputRef.current.dashQueued = true;
             }}
-            className="flex h-14 w-14 flex-col items-center justify-center rounded-full border border-sky-200/80 bg-sky-900/65 text-[10px] font-bold text-white shadow-lg backdrop-blur-md active:scale-95"
+            className="flex h-14 w-14 flex-col items-center justify-center rounded-full border border-sky-200/80 bg-sky-900/75 text-[10px] font-bold text-white shadow-lg active:scale-95"
           >
             <Wind className="h-5 w-5 text-sky-300" />
             疾走
           </button>
           <button
             type="button"
-            onPointerDown={() => {
+            onPointerDown={(e) => {
+              e.stopPropagation();
               touchInputRef.current.jumpHeld = true;
             }}
             onPointerUp={() => {

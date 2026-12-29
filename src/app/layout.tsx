@@ -14,6 +14,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
+  viewportFit: "cover",
   themeColor: "#3878c8",
 };
 
@@ -24,7 +25,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ja" className="h-full antialiased">
-      <body className="min-h-full overflow-hidden bg-[#1e4478] text-[#17253a] select-none touch-none">
+      <body className="min-h-full overflow-hidden bg-[#1e4478] text-[#17253a] select-none">
         {children}
       </body>
     </html>

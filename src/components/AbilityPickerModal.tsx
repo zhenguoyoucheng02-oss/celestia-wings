@@ -84,9 +84,9 @@ export default function AbilityPickerModal({ onConfirm, onCancel }: Props) {
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-sky-950/45 p-2 sm:p-4 backdrop-blur-sm">
-      <div className="marble-panel flex h-[94dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl text-[#17253a]">
+      <div className="marble-panel flex h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl text-[#17253a]">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-600/20 px-4 py-3 sm:px-6 sm:py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-600/20 px-4 py-2.5 sm:px-6 sm:py-3">
           <div>
             <p className="font-display text-xs tracking-[0.2em] text-amber-700 uppercase">
               Angel Awakening — 3 of 30 Abilities
@@ -107,7 +107,7 @@ export default function AbilityPickerModal({ onConfirm, onCancel }: Props) {
         </div>
 
         {/* Name & Wing Customization */}
-        <div className="grid grid-cols-1 gap-3 border-b border-amber-600/15 bg-white/55 px-4 py-3 sm:grid-cols-2 sm:px-6">
+        <div className="grid grid-cols-1 gap-2.5 border-b border-amber-600/15 bg-white/55 px-4 py-2.5 sm:grid-cols-2 sm:px-6 sm:py-3">
           <div>
             <label
               htmlFor="angel-name-input"
