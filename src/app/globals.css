@@ -1,26 +1,126 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --sky-zenith: #1b5ec2;
+  --sky-horizon: #a8d8ff;
+  --marble-ivory: rgba(252, 250, 245, 0.9);
+  --marble-glass: rgba(255, 253, 248, 0.78);
+  --celestial-gold: #c9973b;
+  --celestial-gold-bright: #f5d37a;
+  --celestial-ink: #17253a;
+  --celestial-muted: #4b617d;
+  --emerald-glade: #2e8f68;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-display: "Palatino Linotype", "Book Antiqua", "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif;
+  --font-serif-jp: "Hiragino Mincho ProN", "Yu Mincho", "BIZ UDPMincho", Georgia, serif;
+  --font-sans: "Hiragino Kaku Gothic ProN", "Yu Gothic", "BIZ UDPGothic", system-ui, -apple-system, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-sans);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-serif-jp {
+  font-family: var(--font-serif-jp);
+}
+
+.marble-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 253, 248, 0.92),
+    rgba(241, 247, 255, 0.84)
+  );
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(201, 151, 59, 0.38);
+  box-shadow:
+    0 12px 36px rgba(15, 38, 74, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.marble-panel-dark {
+  background: linear-gradient(
+    155deg,
+    rgba(16, 35, 66, 0.82),
+    rgba(24, 52, 92, 0.72)
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(245, 211, 122, 0.34);
+  box-shadow:
+    0 10px 30px rgba(8, 22, 46, 0.38),
+    inset 0 1px 0 rgba(255, 248, 225, 0.16);
+}
+
+.celestial-btn {
+  background: linear-gradient(135deg, #d7a645 0%, #f0cd74 52%, #c7902e 100%);
+  color: #1a2436;
+  border: 1px solid rgba(255, 249, 229, 0.85);
+  box-shadow:
+    0 6px 20px rgba(189, 134, 34, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+}
+
+.celestial-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+  box-shadow:
+    0 10px 26px rgba(189, 134, 34, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.celestial-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+}
+
+.celestial-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Custom sleek scrollbar for Grimoire & Ability Picker */
+.celestial-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.celestial-scroll::-webkit-scrollbar-track {
+  background: rgba(23, 37, 58, 0.08);
+  border-radius: 999px;
+}
+
+.celestial-scroll::-webkit-scrollbar-thumb {
+  background: rgba(201, 151, 59, 0.55);
+  border-radius: 999px;
+}
+
+@keyframes floatSlow {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+.animate-float-slow {
+  animation: floatSlow 3.6s ease-in-out infinite;
 }

@@ -1,36 +1,114 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# CELESTIA WINGS（セレスティア・ウィングス）
 
-## Getting Started
+雲海の上に浮かぶ白亜と黄金の天界を天使として自由に翔ける、クロスプラットフォーム（**PS5 DualSense / PC / スマートフォン・タブレット対応**）3Dオープンワールド・アクションRPG（MVP）です。
 
-First, run the development server:
+---
+
+## 主な特徴（MVP）
+
+- **天界の浮遊島オープンワールド（Three.js / WebGL）**
+  - 白亜の大聖堂と回転する巨大光輪（白銀の王都セレスティア）
+  - 石造アーチ橋と滝が流れ落ちる「蒼滝の聖橋島」
+  - 七色の虹と青いドームの聖堂・気球が浮かぶ「虹彩のルミナ庭園」
+  - 黄金の聖晶と白銀の天馬（ペガサス）が舞う「天馬の聖晶台」
+  - 最終ボス・堕天の大天使ノクティスが待つ「堕天の尖塔ノクティス」
+- **主人公・NPCともに天使の世界観**
+  - 翼スタイル（4種）と名前を設定し、可動する翼で浮遊島間を自由に飛翔・滑空できます。
+  - 各島に守護天使・記録天使・預言天使などのNPCが駐在し、全5章のストーリーが進行します。
+- **30種の天使能力から初期3択 → 物語＆撃破で全30種まで覚醒**
+  - 6カテゴリ（聖光・攻撃 / 翼・機動 / 守護・回復 / 元素・天象 / 神聖・補助 / 奥義・覚醒）×各5種＝**全30能力**を実装。
+  - 開始時に好きな3能力を選択し、ストーリー進行や敵・ボス浄化で残りの能力を次々と覚醒・図鑑から自由に入れ替え装備できます。
+- **PS5 DualSense / PC / スマホ対応**
+  - **PS5コントローラー（DualSense）**: ブラウザ標準の Gamepad API に対応。接続すると自動で `× ○ △ □ L1 R1` 表示に切り替わります（PS5本体のブラウザおよびPC/スマホへBluetooth・USB接続したDualSenseで利用可能）。
+  - **PC**: `WASD`/矢印移動、`Space`長押しで飛翔、`Shift`疾走、`1/2/3`（または`Q/E`）で能力発動、`F`で会話、`Tab/M`で能力図鑑、マウスドラッグでカメラ回転。
+  - **スマートフォン・タブレット**: レスポンシブUI＋仮想アナログスティック・右画面ドラッグカメラ・飛翔/疾走/能力ボタンを自動表示（PCからでもHUD右上のスマホアイコンで切替可能）。
+
+---
+
+## 技術構成
+
+- **フレームワーク**: Next.js (App Router) + TypeScript
+- **スタイリング**: Tailwind CSS v4（レスポンシブ・モバイルファースト）
+- **3D描画**: Three.js (WebGL)
+- **テスト**: Vitest
+- **想定公開先**: Vercel（※ご指示があるまで実際のデプロイ・公開は行いません）
+
+---
+
+## 環境変数の管理（`.env.example`）
+
+APIキーや環境設定はコードに直書きせず、環境変数で管理します。
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env.local
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+主な変数（`.env.example` 参照）：
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| 変数名 | 既定値 | 説明 |
+| :--- | :--- | :--- |
+| `NEXT_PUBLIC_APP_NAME` | `CELESTIA WINGS` | タイトル画面・メタデータ表示名 |
+| `NEXT_PUBLIC_DEFAULT_GRAPHICS` | `auto` | 3D描画解像度プリセット（`auto` / `high` / `medium` / `low`） |
+| `NEXT_PUBLIC_ENABLE_DEBUG_HUD` | `false` | `true` にするとFPS・3D座標デバッグ表示を有効化 |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+※ `.env.local` など実際の環境変数ファイルは `.gitignore` によりGit管理から除外されます。
 
-## Learn More
+---
 
-To learn more about Next.js, take a look at the following resources:
+## 開発方法・起動方法（クラウド / ローカル非依存）
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Node.js 22+ があればクラウド環境（Remote Agents / GitHub Codespaces 等）だけで完結します。
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+# 1. 依存関係のインストール
+npm install
 
-## Deploy on Vercel
+# 2. 環境変数ファイルの作成（任意・既定値でも動作します）
+cp .env.example .env.local
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+# 3. 開発サーバー起動
+npm run dev
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### 品質チェック・テスト・ビルド
+
+```bash
+npm run typecheck   # TypeScript 厳格型チェック
+npm run test        # Vitest ユニットテスト（30能力・進行・入力マッピング）
+npm run lint        # ESLint チェック
+npm run build       # 本番ビルド検証
+```
+
+---
+
+## デプロイ方法（Vercel・公開準備手順）
+
+> **注意**: 本リポジトリは公開準備（`vercel.json`・本番ビルド検証済み）まで完了していますが、指示があるまで実際の公開・デプロイは実行していません。
+
+公開する準備ができたら、以下の手順で全世界へ公開できます：
+
+1. 本リポジトリを **GitHub** へ Push します。
+2. [Vercel](https://vercel.com/) にサインインし、**Add New... → Project** から該当の GitHub リポジトリをインポートします。
+3. Framework Preset に **Next.js** が自動検出されていることを確認します（`vercel.json` 設定済み）。
+4. **Environment Variables** に `.env.example` の項目（必要に応じて `NEXT_PUBLIC_APP_NAME` 等）を設定します。
+5. **Deploy** をクリックすると、HTTPS の公開URLが発行され、PC・スマホ・PS5 DualSense環境から即座にプレイ可能になります。
+
+---
+
+## 操作方法まとめ
+
+| 操作 | PS5 DualSense / Gamepad | PC（キーボード＆マウス） | スマホ・タブレット |
+| :--- | :--- | :--- | :--- |
+| 移動 | 左スティック | `W A S D` / 矢印キー | 左仮想スティック |
+| カメラ回転 | 右スティック | 左ドラッグ | 右画面ドラッグ |
+| ジャンプ・飛翔 | `×`（長押しで上昇・滑空） | `Space`（長押しで上昇） | 「飛翔」ボタン長押し |
+| 疾走ダッシュ | `○` / `R2` | `Shift` | 「疾走」ボタン |
+| 能力 1 / 2 / 3 | `□` / `△` / `R1` | `1` / `2 (Q)` / `3 (E)` | 下部能力スロットをタップ |
+| 天使NPCと会話 | `L1` / `○` | `F` | 「会話」ボタン |
+| 能力図鑑（装備） | `Options` | `Tab` / `M` | 右上「能力図鑑」ボタン |
+
+---
+
+## Harness² 自己改善ワークフローの記録
+
+本プロジェクトは、モデルの再学習を行わず「プロンプト・記憶・手順（ハーネス）」を比較検証しながら改善する **Harness²** 方式で開発しています。各サイクルの比較実験結果・採用理由・既知の落とし穴は [`docs/HARNESS.md`](./docs/HARNESS.md) および [`GEMINI.md`](./GEMINI.md) に記録されています。
