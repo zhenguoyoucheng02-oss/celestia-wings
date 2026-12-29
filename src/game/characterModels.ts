@@ -58,33 +58,41 @@ function createAnimeFaceTexture(
   blinkClosed = false,
 ): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = 1024;
+  canvas.height = 1024;
   const ctx = canvas.getContext('2d')!;
-  ctx.scale(2, 2);
+  ctx.scale(4, 4);
 
-  // Base warm porcelain skin with subtle vertical SSS warmth gradient
-  const skinGrad = ctx.createLinearGradient(0, 60, 0, 220);
-  skinGrad.addColorStop(0, isCorrupted ? '#d5d0e6' : '#ffecd9');
-  skinGrad.addColorStop(0.6, isCorrupted ? '#cdc7e0' : '#ffe6d0');
-  skinGrad.addColorStop(1, isCorrupted ? '#bfb7d6' : '#fad4bc');
+  // Base warm porcelain skin with realistic facial contouring & SSS warmth
+  const skinGrad = ctx.createRadialGradient(128, 146, 18, 128, 152, 95);
+  skinGrad.addColorStop(0, isCorrupted ? '#dcd7ec' : '#fff1e2');
+  skinGrad.addColorStop(0.55, isCorrupted ? '#cec8e2' : '#ffe6d0');
+  skinGrad.addColorStop(1, isCorrupted ? '#b5accf' : '#f2c3a7');
   ctx.fillStyle = skinGrad;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle nose-bridge & cheek SSS warmth
-  const cheekGradL = ctx.createRadialGradient(90, 162, 2, 90, 162, 21);
-  cheekGradL.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.26)' : 'rgba(244,124,118,0.42)');
-  cheekGradL.addColorStop(1, 'rgba(244,124,118,0)');
+  // Subtle cheek & nose-bridge SSS warmth
+  const cheekGradL = ctx.createRadialGradient(88, 162, 2, 88, 162, 22);
+  cheekGradL.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.28)' : 'rgba(244,120,114,0.44)');
+  cheekGradL.addColorStop(1, 'rgba(244,120,114,0)');
   ctx.fillStyle = cheekGradL;
-  ctx.fillRect(66, 138, 48, 48);
+  ctx.fillRect(64, 138, 48, 48);
 
-  const cheekGradR = ctx.createRadialGradient(166, 162, 2, 166, 162, 21);
-  cheekGradR.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.26)' : 'rgba(244,124,118,0.42)');
-  cheekGradR.addColorStop(1, 'rgba(244,124,118,0)');
+  const cheekGradR = ctx.createRadialGradient(168, 162, 2, 168, 162, 22);
+  cheekGradR.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.28)' : 'rgba(244,120,114,0.44)');
+  cheekGradR.addColorStop(1, 'rgba(244,120,114,0)');
   ctx.fillStyle = cheekGradR;
-  ctx.fillRect(142, 138, 48, 48);
+  ctx.fillRect(144, 138, 48, 48);
 
-  // Draw expressive anime eyes at UV front center (x=128, y=144 — unobstructed below bangs!)
+  // Nose-bridge soft highlight & philtrum contour
+  const noseHi = ctx.createLinearGradient(128, 138, 128, 163);
+  noseHi.addColorStop(0, 'rgba(255,255,255,0)');
+  noseHi.addColorStop(0.6, 'rgba(255,255,255,0.28)');
+  noseHi.addColorStop(1, 'rgba(180,115,88,0.18)');
+  ctx.fillStyle = noseHi;
+  ctx.fillRect(125.5, 138, 5, 25);
+
+  // Draw AAA studio-grade eyes at UV front center (x=101, 155, y=144)
   const drawEye = (cx: number, flip: number) => {
     ctx.save();
     if (blinkClosed) {
@@ -105,82 +113,113 @@ function createAnimeFaceTexture(
       return;
     }
 
-    // Sclera with soft upper eyelid shadow
-    ctx.fillStyle = isCorrupted ? '#1e1633' : '#ffffff';
+    // Eye socket soft ambient shading
+    const socketGrad = ctx.createRadialGradient(cx, 144, 8, cx, 144, 19);
+    socketGrad.addColorStop(0, 'rgba(155,95,78,0.18)');
+    socketGrad.addColorStop(1, 'rgba(155,95,78,0)');
+    ctx.fillStyle = socketGrad;
     ctx.beginPath();
-    ctx.ellipse(cx, 144, 15.2, 14.6, 0, 0, Math.PI * 2);
+    ctx.arc(cx, 144, 19, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sclera with realistic upper-lid cast shadow gradient
+    const scleraGrad = ctx.createLinearGradient(cx, 130, cx, 158);
+    scleraGrad.addColorStop(0, isCorrupted ? '#1e1633' : '#cfd8e8');
+    scleraGrad.addColorStop(0.26, isCorrupted ? '#261b40' : '#f8fafc');
+    scleraGrad.addColorStop(1, isCorrupted ? '#1e1633' : '#ffffff');
+    ctx.fillStyle = scleraGrad;
+    ctx.beginPath();
+    ctx.ellipse(cx, 144, 15.4, 14.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Inner corner tearduct warmth
+    ctx.fillStyle = isCorrupted ? 'rgba(168,85,247,0.35)' : 'rgba(244,140,140,0.45)';
+    ctx.beginPath();
+    ctx.arc(cx + 12.8 * flip, 145, 2.2, 0, Math.PI * 2);
     ctx.fill();
 
     // Rich multi-layered iris gradient
     const ig = ctx.createLinearGradient(cx, 130, cx, 158);
-    ig.addColorStop(0, '#0b1224');
-    ig.addColorStop(0.42, eyeColor);
-    ig.addColorStop(0.85, isCorrupted ? '#fda4af' : '#fef08a');
+    ig.addColorStop(0, '#090f1f');
+    ig.addColorStop(0.4, eyeColor);
+    ig.addColorStop(0.84, isCorrupted ? '#fda4af' : '#fef08a');
     ig.addColorStop(1, '#ffffff');
     ctx.fillStyle = ig;
     ctx.beginPath();
-    ctx.ellipse(cx, 145, 10.8, 12.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, 145, 10.8, 12.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Radial iris fiber spokes for crystalline anime-eye depth
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 0.7;
-    for (let a = 0; a < 12; a++) {
-      const ang = (a / 12) * Math.PI * 2;
+    // 20 fine radial iris fiber spokes
+    ctx.strokeStyle = 'rgba(255,255,255,0.24)';
+    ctx.lineWidth = 0.55;
+    for (let a = 0; a < 20; a++) {
+      const ang = (a / 20) * Math.PI * 2;
       ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(ang) * 4.5, 145 + Math.sin(ang) * 5.2);
-      ctx.lineTo(cx + Math.cos(ang) * 10.0, 145 + Math.sin(ang) * 11.2);
+      ctx.moveTo(cx + Math.cos(ang) * 4.2, 145 + Math.sin(ang) * 4.9);
+      ctx.lineTo(cx + Math.cos(ang) * 10.1, 145 + Math.sin(ang) * 11.4);
       ctx.stroke();
     }
 
     // Outer limbal ring
-    ctx.strokeStyle = 'rgba(15,23,42,0.55)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(12,18,36,0.65)';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.ellipse(cx, 145, 10.8, 12.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, 145, 10.8, 12.5, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Pupil
-    ctx.fillStyle = isCorrupted ? '#f43f5e' : '#0b1224';
+    // Pupil + subtle inner rim
+    ctx.fillStyle = isCorrupted ? '#f43f5e' : '#080e1c';
     ctx.beginPath();
-    ctx.ellipse(cx, 145, 4.5, 5.7, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, 145, 4.4, 5.6, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Lower corneal crescent bounce + dual starlight catchlights
-    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(255,255,255,0.68)';
+    ctx.lineWidth = 1.7;
     ctx.beginPath();
-    ctx.arc(cx, 145, 8.6, Math.PI * 0.2, Math.PI * 0.8);
+    ctx.arc(cx, 145, 8.6, Math.PI * 0.22, Math.PI * 0.78);
     ctx.stroke();
 
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(cx - 3.8 * flip, 138, 3.7, 0, Math.PI * 2);
+    ctx.arc(cx - 3.9 * flip, 137.8, 3.8, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(cx + 3.2 * flip, 151, 2.0, 0, Math.PI * 2);
+    ctx.arc(cx + 3.2 * flip, 151.2, 2.0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Upper & delicate lower eyelash
-    ctx.strokeStyle = '#1e1b2e';
-    ctx.lineWidth = 4.1;
+    // Upper curved eyelash + outer lash flick + double-eyelid crease
+    ctx.strokeStyle = '#191626';
+    ctx.lineWidth = 4.2;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(cx, 146, 15.6, Math.PI * 1.11, Math.PI * 1.89);
+    ctx.arc(cx, 146, 15.6, Math.PI * 1.1, Math.PI * 1.9);
     ctx.stroke();
 
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = 'rgba(30,27,46,0.45)';
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(cx, 145, 14.5, Math.PI * 0.22, Math.PI * 0.78);
+    ctx.moveTo(cx - 14.5 * flip, 138);
+    ctx.lineTo(cx - 18.0 * flip, 135.5);
     ctx.stroke();
 
-    // Eyebrow
-    ctx.strokeStyle = isCorrupted ? '#3b2c59' : '#785a3a';
+    ctx.strokeStyle = 'rgba(135,78,64,0.52)';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.arc(cx, 144, 18.4, Math.PI * 1.18, Math.PI * 1.82);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.15;
+    ctx.strokeStyle = 'rgba(30,27,46,0.42)';
+    ctx.beginPath();
+    ctx.arc(cx, 145, 14.5, Math.PI * 0.24, Math.PI * 0.76);
+    ctx.stroke();
+
+    // Expressive layered eyebrow
+    ctx.strokeStyle = isCorrupted ? '#3b2c59' : '#6e5032';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.moveTo(cx - 13, 122);
-    ctx.quadraticCurveTo(cx, 117, cx + 13, 123);
+    ctx.moveTo(cx - 13, 121.5);
+    ctx.quadraticCurveTo(cx, 116.5, cx + 13, 122.5);
     ctx.stroke();
     ctx.restore();
   };
@@ -188,19 +227,30 @@ function createAnimeFaceTexture(
   drawEye(102, 1);
   drawEye(154, -1);
 
-  // Delicate nose shadow & serene smile with subtle lip gloss
-  ctx.fillStyle = 'rgba(180,120,90,0.42)';
+  // Delicate nose shadow
+  ctx.fillStyle = 'rgba(175,112,84,0.45)';
   ctx.beginPath();
-  ctx.arc(128, 161, 2.1, 0, Math.PI * 2);
+  ctx.arc(128, 161.5, 2.0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = isCorrupted ? '#5b3a63' : '#c97263';
-  ctx.lineWidth = 2.4;
+  // Sculpted lips (Cupid's bow upper line + soft glossy lower lip)
+  ctx.fillStyle = isCorrupted ? 'rgba(120,65,130,0.4)' : 'rgba(235,126,118,0.36)';
+  ctx.beginPath();
+  ctx.ellipse(128, 179, 8.2, 3.0, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = isCorrupted ? '#5b3a63' : '#bf6558';
+  ctx.lineWidth = 2.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(119, 177);
-  ctx.quadraticCurveTo(128, isCorrupted ? 174 : 183, 137, 177);
+  ctx.moveTo(119.5, 177.2);
+  ctx.quadraticCurveTo(128, isCorrupted ? 174.5 : 181.5, 136.5, 177.2);
   ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.beginPath();
+  ctx.ellipse(128, 180.5, 4.2, 1.0, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -556,6 +606,8 @@ export function createHeroCharacter(options: {
     color: cfg.robe,
     roughness: 0.54,
     metalness: 0.05,
+    normalMap: textures?.marble.normalMap,
+    normalScale: new THREE.Vector2(0.14, 0.14),
     side: THREE.DoubleSide,
   });
 
@@ -563,6 +615,8 @@ export function createHeroCharacter(options: {
     color: cfg.trim,
     roughness: 0.44,
     metalness: 0.14,
+    normalMap: textures?.marble.normalMap,
+    normalScale: new THREE.Vector2(0.18, 0.18),
     side: THREE.DoubleSide,
   });
 
@@ -803,6 +857,22 @@ export function createHeroCharacter(options: {
   headMesh.scale.set(0.95, 1.04, 0.96);
   headMesh.castShadow = true;
   headGroup.add(headMesh);
+
+  // Subtle 3D sculpted nose bridge & tip for authentic profile silhouette
+  const noseMesh = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.048, 5), skinMat);
+  noseMesh.position.set(0, -0.022, 0.174);
+  noseMesh.rotation.x = 0.78;
+  headGroup.add(noseMesh);
+
+  // Delicate Zelda-style angelic ears
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.088, 6), skinMat);
+    ear.position.set(side * 0.175, -0.01, -0.015);
+    ear.rotation.z = -side * 1.15;
+    ear.rotation.y = side * 0.25;
+    ear.scale.set(0.6, 1, 0.42);
+    headGroup.add(ear);
+  }
 
   // Hair Crown Cap (pulled neatly back so anime eyes & eyebrows stay 100% visible!)
   const hairCap = new THREE.Mesh(
