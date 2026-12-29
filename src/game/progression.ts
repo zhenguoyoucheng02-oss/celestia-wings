@@ -41,6 +41,7 @@ export interface GameProgressState {
   readonly enemiesDefeated: number;
   readonly bossDefeated: boolean;
   readonly pendingAwakenings: number;
+  readonly harmonizedShrines: readonly string[];
   readonly unlockedIds: readonly string[];
   readonly equippedSlots: readonly [string, string, string];
   readonly cooldownEndsAt: Readonly<Record<string, number>>;
@@ -103,6 +104,7 @@ export function createInitialState(
     enemiesDefeated: 0,
     bossDefeated: false,
     pendingAwakenings: 0,
+    harmonizedShrines: [],
     unlockedIds: [s0, s1, s2],
     equippedSlots: [s0, s1, s2],
     cooldownEndsAt: {},
@@ -451,6 +453,9 @@ export function deserializeState(raw: string): GameProgressState | null {
         typeof obj.pendingAwakenings === 'number' && obj.pendingAwakenings >= 0
           ? Math.min(ABILITIES.length - unlockedSet.size, Math.floor(obj.pendingAwakenings))
           : 0,
+      harmonizedShrines: Array.isArray(obj.harmonizedShrines)
+        ? [...new Set(obj.harmonizedShrines.filter((s): s is string => typeof s === 'string'))]
+        : [],
       unlockedIds: [...unlockedSet],
       equippedSlots: [
         obj.equippedSlots[0] as string,

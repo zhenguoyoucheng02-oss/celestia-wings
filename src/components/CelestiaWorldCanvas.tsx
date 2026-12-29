@@ -14,13 +14,26 @@ import {
   buildBridgeMesh,
   buildIslandMesh,
   createAngelModel,
+  createDoveFlock,
   createPegasusModel,
+  createRainbowArc,
   createSkyBalloon,
   createSkyDome,
-  createRainbowArc,
+  createSkyRingMesh,
+  createSkyShrineMesh,
   getSurfaceHeightAt,
   type AngelRig,
 } from '@/game/worldGeometry';
+import {
+  SKY_MOODS,
+  SKY_RINGS,
+  SKY_SHRINES,
+  getBossPhase,
+  triggerSkyRing,
+  type FastTravelTarget,
+  type SkyMoodId,
+  type SkyShrineDef,
+} from '@/game/worldSystems';
 import { pollGamepad, type ControlScheme } from '@/game/inputMap';
 import type { CastEffectDescriptor, WingStyle } from '@/game/progression';
 import { celestialAudio } from '@/game/soundFx';
@@ -44,6 +57,7 @@ export interface WorldTelemetry {
   isFlying: boolean;
   currentIslandName: string;
   nearbyNpc: AngelNpcDef | null;
+  nearbyShrine: SkyShrineDef | null;
   targetEnemy: {
     id: string;
     name: string;
@@ -51,6 +65,7 @@ export interface WorldTelemetry {
     hp: number;
     maxHp: number;
     isBoss: boolean;
+    bossPhaseLabel?: string;
   } | null;
   activeBuffLabel: string | null;
   enemiesAlive: Array<{ id: string; x: number; z: number; isBoss: boolean }>;
@@ -64,18 +79,37 @@ export interface PendingCastCommand {
   effect: CastEffectDescriptor;
 }
 
+export interface PendingWarpCommand {
+  nonce: number;
+  target: FastTravelTarget;
+}
+
+export interface CombatHitEvent {
+  nonce: number;
+  amount: number;
+  targetName: string;
+  isBoss: boolean;
+}
+
 interface Props {
   mode: 'showcase' | 'play';
   wingStyle: WingStyle;
+  skyMood: SkyMoodId;
   storyChapter: number;
+  harmonizedShrines: readonly string[];
   paused: boolean;
   touchInputRef: React.MutableRefObject<TouchInputRef>;
   pendingCast: PendingCastCommand | null;
+  pendingWarp: PendingWarpCommand | null;
   onRequestCastSlot: (slotIndex: number) => void;
   onInteractNpc: (npc: AngelNpcDef) => void;
+  onInteractShrine: (shrine: SkyShrineDef) => void;
+  onSkyRingBoost: (etherGain: number) => void;
   onEnemyDefeated: (enemy: EnemyTemplate) => void;
+  onCombatHit: (event: CombatHitEvent) => void;
   onPlayerDamaged: (amount: number) => void;
   onToggleGrimoire: () => void;
+  onToggleSkyMap: () => void;
   onTelemetry: (telemetry: WorldTelemetry) => void;
 }
 
@@ -86,6 +120,7 @@ interface RuntimeEnemy {
   alive: boolean;
   respawnTimer: number;
   attackCooldown: number;
+  telegraphCooldown: number;
   hitFlash: number;
   patrolPhase: number;
 }
@@ -100,60 +135,91 @@ interface ActiveVfx {
 export default function CelestiaWorldCanvas({
   mode,
   wingStyle,
+  skyMood,
   storyChapter,
+  harmonizedShrines,
   paused,
   touchInputRef,
   pendingCast,
+  pendingWarp,
   onRequestCastSlot,
   onInteractNpc,
+  onInteractShrine,
+  onSkyRingBoost,
   onEnemyDefeated,
+  onCombatHit,
   onPlayerDamaged,
   onToggleGrimoire,
+  onToggleSkyMap,
   onTelemetry,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
 
-  // Keep latest callbacks/props in refs so the 60fps loop never tears down the Three.js scene
   const modeRef = useRef(mode);
+  const skyMoodRef = useRef<SkyMoodId>(skyMood);
   const storyChapterRef = useRef(storyChapter);
+  const harmonizedShrinesRef = useRef<readonly string[]>(harmonizedShrines);
   const pausedRef = useRef(paused);
   const castCallbackRef = useRef(onRequestCastSlot);
-  const interactCallbackRef = useRef(onInteractNpc);
+  const interactNpcCallbackRef = useRef(onInteractNpc);
+  const interactShrineCallbackRef = useRef(onInteractShrine);
+  const skyRingCallbackRef = useRef(onSkyRingBoost);
   const enemyDefeatCallbackRef = useRef(onEnemyDefeated);
+  const combatHitCallbackRef = useRef(onCombatHit);
   const playerDamageCallbackRef = useRef(onPlayerDamaged);
   const grimoireCallbackRef = useRef(onToggleGrimoire);
+  const skyMapCallbackRef = useRef(onToggleSkyMap);
   const telemetryCallbackRef = useRef(onTelemetry);
   const pendingCastRef = useRef<PendingCastCommand | null>(null);
   const consumedCastNonceRef = useRef<number>(-1);
+  const pendingWarpRef = useRef<PendingWarpCommand | null>(null);
+  const consumedWarpNonceRef = useRef<number>(-1);
 
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
   useEffect(() => {
+    skyMoodRef.current = skyMood;
+  }, [skyMood]);
+  useEffect(() => {
     storyChapterRef.current = storyChapter;
   }, [storyChapter]);
+  useEffect(() => {
+    harmonizedShrinesRef.current = harmonizedShrines;
+  }, [harmonizedShrines]);
   useEffect(() => {
     pausedRef.current = paused;
   }, [paused]);
   useEffect(() => {
     castCallbackRef.current = onRequestCastSlot;
-    interactCallbackRef.current = onInteractNpc;
+    interactNpcCallbackRef.current = onInteractNpc;
+    interactShrineCallbackRef.current = onInteractShrine;
+    skyRingCallbackRef.current = onSkyRingBoost;
     enemyDefeatCallbackRef.current = onEnemyDefeated;
+    combatHitCallbackRef.current = onCombatHit;
     playerDamageCallbackRef.current = onPlayerDamaged;
     grimoireCallbackRef.current = onToggleGrimoire;
+    skyMapCallbackRef.current = onToggleSkyMap;
     telemetryCallbackRef.current = onTelemetry;
   }, [
     onRequestCastSlot,
     onInteractNpc,
+    onInteractShrine,
+    onSkyRingBoost,
     onEnemyDefeated,
+    onCombatHit,
     onPlayerDamaged,
     onToggleGrimoire,
+    onToggleSkyMap,
     onTelemetry,
   ]);
   useEffect(() => {
     pendingCastRef.current = pendingCast;
   }, [pendingCast]);
+  useEffect(() => {
+    pendingWarpRef.current = pendingWarp;
+  }, [pendingWarp]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -179,7 +245,8 @@ export default function CelestiaWorldCanvas({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2('#cfe8ff', 0.0034);
+    const fog = new THREE.FogExp2('#cfe8ff', 0.0033);
+    scene.fog = fog;
 
     const camera = new THREE.PerspectiveCamera(
       60,
@@ -200,8 +267,10 @@ export default function CelestiaWorldCanvas({
     rimLight.position.set(-70, 40, 80);
     scene.add(rimLight);
 
-    // Sky Dome + Glowing Golden Sun
-    scene.add(createSkyDome());
+    // Sky Dome + Glowing Sun
+    const skyDome = createSkyDome();
+    const skyMat = skyDome.material as THREE.ShaderMaterial;
+    scene.add(skyDome);
 
     const sunOrb = new THREE.Mesh(
       new THREE.SphereGeometry(14, 24, 20),
@@ -251,7 +320,7 @@ export default function CelestiaWorldCanvas({
     }
     scene.add(cloudGroup);
 
-    // Build all 9 floating islands + stone arch bridges + rainbow + balloons + Pegasus
+    // Build all 9 floating islands + stone arch bridges + rainbow + balloons + Pegasus + doves
     let grandHaloRing: THREE.Object3D | undefined;
     const allWaterfalls: THREE.Mesh[] = [];
     const allCrystals: THREE.Mesh[] = [];
@@ -270,7 +339,6 @@ export default function CelestiaWorldCanvas({
 
     scene.add(createRainbowArc());
 
-    // Floating celestial sky-balloons (photo-5)
     const balloons = [
       { mesh: createSkyBalloon('#60a5fa'), x: 54, y: 26, z: -38, phase: 0 },
       { mesh: createSkyBalloon('#f472b6'), x: 78, y: 22, z: -6, phase: 2.1 },
@@ -281,11 +349,34 @@ export default function CelestiaWorldCanvas({
       scene.add(b.mesh);
     }
 
-    // Soaring luminous Pegasus orbiting above Pegasus Crystal Terrace (photo-4)
     const pegasus = createPegasusModel();
     scene.add(pegasus.root);
 
-    // Ambient luminous light petals / doves particles
+    // Flocks of white doves circling the celestial citadel (photo-1)
+    const doves = createDoveFlock(14);
+    for (const d of doves) {
+      scene.add(d.group);
+    }
+
+    // 8 Golden Aerial Sky-Rings connecting islands
+    const skyRingEntries = SKY_RINGS.map((def) => {
+      const mesh = createSkyRingMesh();
+      mesh.position.set(def.x, def.y, def.z);
+      mesh.rotation.y = def.yaw;
+      scene.add(mesh);
+      return { def, mesh };
+    });
+    let ringCooldownMap: Readonly<Record<string, number>> = {};
+
+    // 3 Sacred Sky-Shrines
+    const shrineEntries = SKY_SHRINES.map((def) => {
+      const built = createSkyShrineMesh(def.accentColor);
+      built.group.position.set(def.x, def.y, def.z);
+      scene.add(built.group);
+      return { def, ...built };
+    });
+
+    // Ambient luminous light petals
     const moteCount = 180;
     const motePositions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
@@ -305,6 +396,15 @@ export default function CelestiaWorldCanvas({
       }),
     );
     scene.add(motes);
+
+    // Target lock-on indicator ring beneath active enemy
+    const targetRing = new THREE.Mesh(
+      new THREE.TorusGeometry(1.75, 0.08, 8, 28),
+      new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.85 }),
+    );
+    targetRing.rotation.x = Math.PI / 2;
+    targetRing.visible = false;
+    scene.add(targetRing);
 
     // Playable Angel protagonist
     const playerRig = createAngelModel({ wingStyle, scale: 1.0 });
@@ -343,7 +443,7 @@ export default function CelestiaWorldCanvas({
       return { def, rig, beacon };
     });
 
-    // Enemy Fallen Angels & Boss
+    // Enemy Fallen Angels & Multi-Phase Boss
     const runtimeEnemies: RuntimeEnemy[] = ENEMY_TEMPLATES.map((template, idx) => {
       const rig = createAngelModel({
         wingColor: template.isBoss ? '#3b0764' : '#312e81',
@@ -362,6 +462,7 @@ export default function CelestiaWorldCanvas({
         alive: true,
         respawnTimer: 0,
         attackCooldown: 1.2,
+        telegraphCooldown: 3.5,
         hitFlash: 0,
         patrolPhase: idx * 1.4,
       };
@@ -374,6 +475,8 @@ export default function CelestiaWorldCanvas({
     let timeSlowTimer = 0;
     let summonTimer = 0;
     let summonShootTimer = 0;
+    let hitNonce = 0;
+
     const summonOrb = new THREE.Mesh(
       new THREE.SphereGeometry(0.45, 14, 12),
       new THREE.MeshBasicMaterial({ color: '#fde68a' }),
@@ -407,6 +510,14 @@ export default function CelestiaWorldCanvas({
           enemy.hp = Math.max(0, enemy.hp - finalDamage);
           enemy.hitFlash = 0.22;
           hitAny = true;
+          hitNonce += 1;
+          combatHitCallbackRef.current({
+            nonce: hitNonce,
+            amount: finalDamage,
+            targetName: enemy.template.name,
+            isBoss: Boolean(enemy.template.isBoss),
+          });
+
           if (knockback > 0) {
             const push = enemy.rig.root.position.clone().sub(origin).setY(0);
             if (push.lengthSq() > 0.01) {
@@ -420,7 +531,6 @@ export default function CelestiaWorldCanvas({
             enemy.respawnTimer = enemy.template.isBoss ? 32 : 18;
             celestialAudio.playAwakening();
 
-            // Purifying golden burst
             const burst = new THREE.Mesh(
               new THREE.SphereGeometry(1.2, 16, 12),
               new THREE.MeshBasicMaterial({
@@ -465,7 +575,8 @@ export default function CelestiaWorldCanvas({
               for (const enemy of runtimeEnemies) {
                 if (
                   enemy.alive &&
-                  enemy.rig.root.position.distanceTo(bolt.position) < (enemy.template.isBoss ? 3.5 : 2.5)
+                  enemy.rig.root.position.distanceTo(bolt.position) <
+                    (enemy.template.isBoss ? 3.5 : 2.5)
                 ) {
                   hit = true;
                   damageEnemiesInRadius(bolt.position, 4.5, effect.power, 1.8);
@@ -489,7 +600,6 @@ export default function CelestiaWorldCanvas({
             beam.scale.set(1 + p * 0.8, 1, 1 + p * 0.8);
             (beam.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
           });
-          // Damage along beam line
           for (let step = 3; step <= len; step += 4) {
             const sample = origin.clone().addScaledVector(forward, step);
             damageEnemiesInRadius(sample, 4.5, effect.power * 0.55, 1.5);
@@ -498,7 +608,6 @@ export default function CelestiaWorldCanvas({
         }
         case 'aoe_pillar': {
           const targetCenter = origin.clone().addScaledVector(forward, 8);
-          // Snap to nearest enemy within range if one exists
           let bestDist = effect.range;
           for (const enemy of runtimeEnemies) {
             if (!enemy.alive) continue;
@@ -606,7 +715,7 @@ export default function CelestiaWorldCanvas({
           );
           ring.rotation.x = Math.PI / 2;
           ring.position.copy(playerPos).add(new THREE.Vector3(0, 0.3, 0));
-          spawnVfx(ring, 0.95, (dt, p) => {
+          spawnVfx(ring, 0.95, (_dt, p) => {
             ring.position.x = playerPos.x;
             ring.position.z = playerPos.z;
             ring.position.y = playerPos.y + p * 3.0;
@@ -705,7 +814,7 @@ export default function CelestiaWorldCanvas({
       }
     };
 
-    // Keyboard & mouse state
+    // Keyboard & mouse state — initial camera faces North directly toward Seraphiel, Grand Cathedral & Giant Halo Ring
     const keys = new Set<string>();
     let cameraYaw = 0;
     let cameraPitch = 0.14;
@@ -718,6 +827,50 @@ export default function CelestiaWorldCanvas({
         : 'pc';
     let lastGamepadName: string | null = null;
     let prevGamepadButtons: boolean[] = [];
+
+    const findNearestNpc = (): AngelNpcDef | null => {
+      let best: AngelNpcDef | null = null;
+      let bestDist = 7.5;
+      for (const entry of npcEntries) {
+        const d = entry.rig.root.position.distanceTo(playerPos);
+        if (d < bestDist) {
+          bestDist = d;
+          best = entry.def;
+        }
+      }
+      return best;
+    };
+
+    const findNearestShrine = (): SkyShrineDef | null => {
+      let best: SkyShrineDef | null = null;
+      let bestDist = 7.0;
+      for (const entry of shrineEntries) {
+        const d = entry.group.position.distanceTo(playerPos);
+        if (d < bestDist) {
+          bestDist = d;
+          best = entry.def;
+        }
+      }
+      return best;
+    };
+
+    const triggerInteract = () => {
+      const npc = findNearestNpc();
+      if (npc) {
+        interactNpcCallbackRef.current(npc);
+        return;
+      }
+      const shrine = findNearestShrine();
+      if (shrine) {
+        interactShrineCallbackRef.current(shrine);
+      }
+    };
+
+    const triggerDash = () => {
+      const forward = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
+      playerVel.addScaledVector(forward, 19);
+      celestialAudio.playWingFlap();
+    };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (modeRef.current !== 'play') return;
@@ -736,13 +889,8 @@ export default function CelestiaWorldCanvas({
       if (e.code === 'Digit1') castCallbackRef.current(0);
       if (e.code === 'Digit2' || e.code === 'KeyQ') castCallbackRef.current(1);
       if (e.code === 'Digit3' || e.code === 'KeyE') castCallbackRef.current(2);
-      if (e.code === 'KeyF') {
-        const npc = findNearestNpc();
-        if (npc) interactCallbackRef.current(npc);
-      }
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-        triggerDash();
-      }
+      if (e.code === 'KeyF') triggerInteract();
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') triggerDash();
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -772,25 +920,6 @@ export default function CelestiaWorldCanvas({
       isDraggingCamera = false;
     };
 
-    const findNearestNpc = (): AngelNpcDef | null => {
-      let best: AngelNpcDef | null = null;
-      let bestDist = 7.5;
-      for (const entry of npcEntries) {
-        const d = entry.rig.root.position.distanceTo(playerPos);
-        if (d < bestDist) {
-          bestDist = d;
-          best = entry.def;
-        }
-      }
-      return best;
-    };
-
-    const triggerDash = () => {
-      const forward = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
-      playerVel.addScaledVector(forward, 19);
-      celestialAudio.playWingFlap();
-    };
-
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
@@ -807,7 +936,13 @@ export default function CelestiaWorldCanvas({
     };
     window.addEventListener('resize', onResize);
 
-    // Main 60fps loop
+    // Track applied sky mood so color lerps smoothly
+    const targetTopColor = new THREE.Color();
+    const targetMidColor = new THREE.Color();
+    const targetHorizonColor = new THREE.Color();
+    const targetFogColor = new THREE.Color();
+    const targetSunColor = new THREE.Color();
+
     let animId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
@@ -821,14 +956,55 @@ export default function CelestiaWorldCanvas({
       elapsed += dt;
       fpsSmooth = fpsSmooth * 0.9 + (1 / dt) * 0.1;
 
-      // Consume pending ability cast from React HUD / Gamepad / Keyboard
+      // Smoothly transition sky mood colors (Noon / Golden Dawn / Prism Twilight)
+      const moodPreset = SKY_MOODS[skyMoodRef.current];
+      targetTopColor.set(moodPreset.top);
+      targetMidColor.set(moodPreset.mid);
+      targetHorizonColor.set(moodPreset.horizon);
+      targetFogColor.set(moodPreset.fog);
+      targetSunColor.set(moodPreset.sun);
+
+      (skyMat.uniforms.topColor.value as THREE.Color).lerp(targetTopColor, dt * 2.5);
+      (skyMat.uniforms.midColor.value as THREE.Color).lerp(targetMidColor, dt * 2.5);
+      (skyMat.uniforms.horizonColor.value as THREE.Color).lerp(targetHorizonColor, dt * 2.5);
+      fog.color.lerp(targetFogColor, dt * 2.5);
+      sunLight.color.lerp(targetSunColor, dt * 2.5);
+      sunLight.intensity = THREE.MathUtils.lerp(sunLight.intensity, moodPreset.sunIntensity, dt * 2.5);
+
+      // Consume pending ability cast
       const cmd = pendingCastRef.current;
       if (cmd && cmd.nonce !== consumedCastNonceRef.current) {
         consumedCastNonceRef.current = cmd.nonce;
         executeCastEffect(cmd.effect);
       }
 
-      // World ambient animations (always alive even in showcase mode!)
+      // Consume pending fast-travel warp
+      const warp = pendingWarpRef.current;
+      if (warp && warp.nonce !== consumedWarpNonceRef.current) {
+        consumedWarpNonceRef.current = warp.nonce;
+        playerPos.set(warp.target.x, warp.target.y, warp.target.z);
+        playerVel.set(0, 0, 0);
+        playerYaw = warp.target.facingYaw;
+        cameraYaw = warp.target.facingYaw - Math.PI;
+        celestialAudio.playTeleport();
+
+        const pillar = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.4, 2.2, 18, 16, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: '#fef08a',
+            transparent: true,
+            opacity: 0.85,
+            side: THREE.DoubleSide,
+          }),
+        );
+        pillar.position.set(playerPos.x, playerPos.y + 8, playerPos.z);
+        spawnVfx(pillar, 0.85, (_dt, p) => {
+          pillar.scale.set(1 + p * 1.4, 1, 1 + p * 1.4);
+          (pillar.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
+        });
+      }
+
+      // World ambient animations
       if (grandHaloRing) {
         grandHaloRing.rotation.y += dt * 0.22;
         grandHaloRing.position.y = 29 + Math.sin(elapsed * 0.8) * 0.7;
@@ -853,21 +1029,46 @@ export default function CelestiaWorldCanvas({
         b.mesh.rotation.y += dt * 0.18;
       }
 
-      // Pegasus majestic orbit above Crystal Terrace (x:46, z:62)
+      // Pegasus majestic orbit
       const pegAngle = elapsed * 0.34;
-      const pegX = 46 + Math.cos(pegAngle) * 24;
-      const pegZ = 62 + Math.sin(pegAngle) * 24;
-      const pegY = 25 + Math.sin(elapsed * 1.2) * 2.4;
-      pegasus.root.position.set(pegX, pegY, pegZ);
+      pegasus.root.position.set(
+        46 + Math.cos(pegAngle) * 24,
+        25 + Math.sin(elapsed * 1.2) * 2.4,
+        62 + Math.sin(pegAngle) * 24,
+      );
       pegasus.root.rotation.y = -pegAngle;
       const pegFlap = Math.sin(elapsed * 5.2) * 0.42;
       pegasus.leftWing.rotation.z = pegFlap;
       pegasus.rightWing.rotation.z = -pegFlap;
 
-      // Gentle drift for light petals
+      // Doves circling the celestial sky
+      for (const dove of doves) {
+        const a = elapsed * dove.orbitSpeed + dove.phase;
+        dove.group.position.set(
+          Math.cos(a) * dove.orbitRadius,
+          dove.altitude + Math.sin(elapsed * 1.4 + dove.phase) * 1.2,
+          Math.sin(a) * dove.orbitRadius,
+        );
+        dove.group.rotation.y = -a;
+        const dFlap = Math.sin(elapsed * 9.5 + dove.phase) * 0.55;
+        dove.leftWing.rotation.z = dFlap;
+        dove.rightWing.rotation.z = -dFlap;
+      }
+
+      // Animate Sky-Rings & Shrines
+      for (const ring of skyRingEntries) {
+        ring.mesh.rotation.z += dt * 0.75;
+      }
+      const harmonizedSet = new Set(harmonizedShrinesRef.current);
+      for (const s of shrineEntries) {
+        s.crystal.rotation.y += dt * 1.2;
+        s.crystal.position.y = 3.1 + Math.sin(elapsed * 2.4) * 0.2;
+        s.beacon.visible = !harmonizedSet.has(s.def.id);
+      }
+
       motes.rotation.y += dt * 0.015;
 
-      // Animate Angel NPCs & quest beacons
+      // Animate Angel NPCs
       for (const entry of npcEntries) {
         const flap = Math.sin(elapsed * 2.2) * 0.14;
         entry.rig.leftWing.rotation.y = 0.35 + flap;
@@ -876,7 +1077,7 @@ export default function CelestiaWorldCanvas({
         entry.beacon.visible = entry.def.chapterTrigger === storyChapterRef.current;
       }
 
-      // Showcase cinematic orbit camera for Title / Ability Selection
+      // Showcase cinematic orbit camera
       if (modeRef.current === 'showcase') {
         const orbitAngle = elapsed * 0.11;
         camera.position.set(
@@ -889,7 +1090,7 @@ export default function CelestiaWorldCanvas({
         return;
       }
 
-      // Poll PS5 DualSense / Standard Gamepad
+      // Poll PS5 DualSense / Gamepad
       const gp = pollGamepad(prevGamepadButtons);
       prevGamepadButtons = gp.nextButtons;
       if (gp.connected) {
@@ -903,9 +1104,8 @@ export default function CelestiaWorldCanvas({
         ) {
           activeScheme = 'ps5';
         }
-        if (gp.openGrimoirePressed) {
-          grimoireCallbackRef.current();
-        }
+        if (gp.openGrimoirePressed) grimoireCallbackRef.current();
+        if (gp.openMapPressed) skyMapCallbackRef.current();
       } else {
         lastGamepadName = null;
       }
@@ -921,7 +1121,6 @@ export default function CelestiaWorldCanvas({
           activeScheme = 'touch';
         }
 
-        // Camera orbit from PS5 right stick & Mobile touch drag
         cameraYaw -= gp.lookX * dt * 2.4 + touch.lookDeltaX * 0.0065;
         cameraPitch = Math.max(
           -0.25,
@@ -930,7 +1129,6 @@ export default function CelestiaWorldCanvas({
         touch.lookDeltaX = 0;
         touch.lookDeltaY = 0;
 
-        // Ability / Interact / Dash triggers from Gamepad & Touch
         for (let slot = 0; slot < 3; slot++) {
           if (gp.abilityPressed[slot] || touch.abilityQueued[slot]) {
             touch.abilityQueued[slot] = false;
@@ -943,11 +1141,9 @@ export default function CelestiaWorldCanvas({
         }
         if (gp.interactPressed || touch.interactQueued) {
           touch.interactQueued = false;
-          const npc = findNearestNpc();
-          if (npc) interactCallbackRef.current(npc);
+          triggerInteract();
         }
 
-        // Combine directional movement
         let inputX = gp.moveX + touch.moveX;
         let inputY = gp.moveY + touch.moveY;
         if (keys.has('KeyA') || keys.has('ArrowLeft')) inputX -= 1;
@@ -964,14 +1160,13 @@ export default function CelestiaWorldCanvas({
         const jumpHeld = keys.has('Space') || gp.jumpHeld || touch.jumpHeld;
         const descendHeld = keys.has('KeyC') || keys.has('ControlLeft') || gp.descendHeld;
 
-        // Camera-relative movement direction
         const camForward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
         const camRight = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
         const moveDir = new THREE.Vector3()
           .addScaledVector(camForward, inputY)
           .addScaledVector(camRight, inputX);
 
-        const moveSpeed = (isFlying ? 18.5 : 12.5) * (speedBuffTimer > 0 ? 1.45 : 1.0);
+        const moveSpeed = (isFlying ? 19.5 : 13.0) * (speedBuffTimer > 0 ? 1.5 : 1.0);
         if (moveDir.lengthSq() > 0.002) {
           moveDir.normalize();
           playerVel.x = THREE.MathUtils.lerp(playerVel.x, moveDir.x * moveSpeed, dt * 8);
@@ -986,28 +1181,25 @@ export default function CelestiaWorldCanvas({
           playerVel.z = THREE.MathUtils.lerp(playerVel.z, 0, dt * 6);
         }
 
-        // True Angel Wing Flight & Gliding physics
         if (jumpHeld) {
           if (isGrounded) {
-            playerVel.y = 11.5;
+            playerVel.y = 11.8;
             isGrounded = false;
             isFlying = true;
             celestialAudio.playWingFlap();
           } else {
             isFlying = true;
-            playerVel.y = Math.min(12.5, playerVel.y + 26 * dt);
+            playerVel.y = Math.min(13.0, playerVel.y + 26 * dt);
           }
         } else if (descendHeld && !isGrounded) {
           playerVel.y = Math.max(-16, playerVel.y - 24 * dt);
         } else {
-          // Gentle angelic glide when moving in air
-          const gravity = isFlying && len > 0.2 ? -6.5 : -20.5;
-          playerVel.y = Math.max(isFlying ? -4.8 : -24, playerVel.y + gravity * dt);
+          const gravity = isFlying && len > 0.2 ? -6.0 : -20.5;
+          playerVel.y = Math.max(isFlying ? -4.5 : -24, playerVel.y + gravity * dt);
         }
 
         playerPos.addScaledVector(playerVel, dt);
 
-        // World boundary soft containment
         const distFromOrigin = Math.hypot(playerPos.x, playerPos.z);
         if (distFromOrigin > 135) {
           const factor = 135 / distFromOrigin;
@@ -1016,7 +1208,6 @@ export default function CelestiaWorldCanvas({
         }
         playerPos.y = Math.min(62, playerPos.y);
 
-        // Surface landing on floating islands & stone arch bridges
         const groundY = getSurfaceHeightAt(playerPos.x, playerPos.z);
         if (groundY !== null && playerPos.y <= groundY + 0.15 && playerVel.y <= 0.5) {
           if (playerPos.y >= groundY - 2.6) {
@@ -1029,7 +1220,6 @@ export default function CelestiaWorldCanvas({
           isGrounded = false;
         }
 
-        // Cloud-sea safety updraft so players never fall forever
         if (playerPos.y < -18) {
           playerPos.y = -18;
           playerVel.y = 22;
@@ -1037,7 +1227,34 @@ export default function CelestiaWorldCanvas({
           celestialAudio.playWingFlap();
         }
 
-        // Update Angel protagonist visuals & articulated wing animation
+        // Check Sky-Ring flight boosts!
+        const nowMs = Date.now();
+        for (const ring of skyRingEntries) {
+          if (ring.mesh.position.distanceTo(playerPos) < 4.4) {
+            const res = triggerSkyRing(ringCooldownMap, ring.def.id, nowMs);
+            if (res.ok && res.ring) {
+              ringCooldownMap = res.nextCooldownMap;
+              speedBuffTimer = Math.max(speedBuffTimer, res.ring.boostSec);
+              const fwd = new THREE.Vector3(Math.sin(playerYaw), 0.18, Math.cos(playerYaw)).normalize();
+              playerVel.addScaledVector(fwd, 20);
+              celestialAudio.playSkyRing();
+              skyRingCallbackRef.current(res.ring.etherGain);
+
+              const pulse = new THREE.Mesh(
+                new THREE.TorusGeometry(3.4, 0.2, 8, 28),
+                new THREE.MeshBasicMaterial({ color: '#fde047', transparent: true, opacity: 0.9 }),
+              );
+              pulse.position.copy(ring.mesh.position);
+              pulse.rotation.copy(ring.mesh.rotation);
+              spawnVfx(pulse, 0.65, (_dt, p) => {
+                pulse.scale.setScalar(1 + p * 2.2);
+                (pulse.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - p);
+              });
+            }
+          }
+        }
+
+        // Update Angel protagonist rig
         playerRig.root.position.copy(playerPos);
         playerRig.root.rotation.y = playerYaw;
         playerRig.halo.position.y = 2.52 + Math.sin(elapsed * 3.5) * 0.05;
@@ -1053,13 +1270,11 @@ export default function CelestiaWorldCanvas({
         playerRig.leftWing.rotation.z = isFlying ? 0.18 + wingFlap * 0.5 : -0.1;
         playerRig.rightWing.rotation.z = isFlying ? -0.18 - wingFlap * 0.5 : 0.1;
 
-        // Tick buffs
         shieldTimer = Math.max(0, shieldTimer - dt);
         damageBuffTimer = Math.max(0, damageBuffTimer - dt);
         speedBuffTimer = Math.max(0, speedBuffTimer - dt);
         timeSlowTimer = Math.max(0, timeSlowTimer - dt);
 
-        // Summon Light Spirit Cherub
         if (summonTimer > 0) {
           summonTimer = Math.max(0, summonTimer - dt);
           summonOrb.visible = true;
@@ -1095,8 +1310,11 @@ export default function CelestiaWorldCanvas({
           summonOrb.visible = false;
         }
 
-        // Update Enemies AI & Combat
+        // Update Enemies AI & Boss Multi-Phase Telegraphed AoE
         const enemyTimeScale = timeSlowTimer > 0 ? 0.35 : 1.0;
+        let lockedEnemy: RuntimeEnemy | null = null;
+        let lockedDist = 26;
+
         for (const enemy of runtimeEnemies) {
           if (!enemy.alive) {
             enemy.respawnTimer -= dt;
@@ -1116,23 +1334,67 @@ export default function CelestiaWorldCanvas({
           enemy.patrolPhase += dt * enemyTimeScale;
           const pos = enemy.rig.root.position;
           const distToPlayer = pos.distanceTo(playerPos);
-          const aggroRange = enemy.template.isBoss ? 22 : 16;
+          if (distToPlayer < lockedDist) {
+            lockedDist = distToPlayer;
+            lockedEnemy = enemy;
+          }
+
+          const aggroRange = enemy.template.isBoss ? 25 : 16;
 
           if (distToPlayer < aggroRange) {
             const toPlayer = playerPos.clone().sub(pos);
             toPlayer.y = 0;
-            if (toPlayer.length() > 2.8) {
+            if (toPlayer.length() > 3.0) {
               toPlayer.normalize();
               pos.addScaledVector(toPlayer, enemy.template.speed * dt * enemyTimeScale);
               enemy.rig.root.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
             }
-            // Keep enemy clamped to its island surface
             const surf = getSurfaceHeightAt(pos.x, pos.z);
             if (surf !== null) pos.y = surf + 0.35;
 
+            if (enemy.template.isBoss) {
+              const phase = getBossPhase(enemy.hp, enemy.template.maxHp);
+              enemy.telegraphCooldown -= dt * enemyTimeScale;
+              if (enemy.telegraphCooldown <= 0) {
+                enemy.telegraphCooldown = phase.attackIntervalSec + 1.4;
+                const snapCenter = playerPos.clone();
+                const r = phase.telegraphRadius;
+                const dmgAmt = Math.round(enemy.template.attackDamage * phase.damageMultiplier);
+                const telegraph = new THREE.Mesh(
+                  new THREE.RingGeometry(0.4, r, 32),
+                  new THREE.MeshBasicMaterial({
+                    color: '#f43f5e',
+                    transparent: true,
+                    opacity: 0.42,
+                    side: THREE.DoubleSide,
+                  }),
+                );
+                telegraph.rotation.x = -Math.PI / 2;
+                telegraph.position.set(snapCenter.x, snapCenter.y + 0.25, snapCenter.z);
+                let detonated = false;
+                spawnVfx(telegraph, 1.2, (_dt, p) => {
+                  (telegraph.material as THREE.MeshBasicMaterial).opacity = 0.25 + p * 0.55;
+                  if (p >= 0.92 && !detonated) {
+                    detonated = true;
+                    // Player can dodge by dashing away OR flying up with Angel Wings!
+                    const horizDist = Math.hypot(
+                      playerPos.x - snapCenter.x,
+                      playerPos.z - snapCenter.z,
+                    );
+                    const altDiff = Math.abs(playerPos.y - snapCenter.y);
+                    if (horizDist <= r && altDiff < 3.6) {
+                      const finalDmg = shieldTimer > 0 ? Math.max(3, Math.round(dmgAmt * 0.35)) : dmgAmt;
+                      playerDamageCallbackRef.current(finalDmg);
+                      celestialAudio.playHit();
+                    }
+                  }
+                });
+              }
+            }
+
             enemy.attackCooldown -= dt * enemyTimeScale;
             if (distToPlayer < 4.2 && enemy.attackCooldown <= 0) {
-              enemy.attackCooldown = enemy.template.isBoss ? 1.55 : 2.1;
+              enemy.attackCooldown = enemy.template.isBoss ? 1.7 : 2.1;
               const dmg =
                 shieldTimer > 0
                   ? Math.max(2, Math.round(enemy.template.attackDamage * 0.35))
@@ -1141,7 +1403,6 @@ export default function CelestiaWorldCanvas({
               celestialAudio.playHit();
             }
           } else {
-            // Gentle patrol hover on home island
             const targetX =
               enemy.template.spawn.x +
               Math.cos(enemy.patrolPhase * 0.7) * enemy.template.patrolRadius;
@@ -1156,7 +1417,6 @@ export default function CelestiaWorldCanvas({
             enemy.rig.root.rotation.y = Math.atan2(dx, dz);
           }
 
-          // Enemy wing animation & hit flash scale pulse
           const eFlap = Math.sin(elapsed * 4.5 + enemy.patrolPhase) * 0.32;
           enemy.rig.leftWing.rotation.y = 0.25 + eFlap;
           enemy.rig.rightWing.rotation.y = -0.25 - eFlap;
@@ -1167,6 +1427,20 @@ export default function CelestiaWorldCanvas({
           } else {
             enemy.rig.root.scale.setScalar(enemy.template.isBoss ? 1.65 : 1.05);
           }
+        }
+
+        // Position target lock-on ring beneath nearest enemy
+        if (lockedEnemy) {
+          targetRing.visible = true;
+          targetRing.position.set(
+            lockedEnemy.rig.root.position.x,
+            lockedEnemy.rig.root.position.y + 0.2,
+            lockedEnemy.rig.root.position.z,
+          );
+          targetRing.rotation.z += dt * 2.4;
+          targetRing.scale.setScalar(lockedEnemy.template.isBoss ? 1.6 : 1.0);
+        } else {
+          targetRing.visible = false;
         }
 
         // Update Active 3D VFX
@@ -1182,7 +1456,7 @@ export default function CelestiaWorldCanvas({
         }
       }
 
-      // Third-person smooth camera follow
+      // Smooth third-person camera
       const camDist = 9.5;
       const desiredCamPos = new THREE.Vector3(
         playerPos.x + Math.sin(cameraYaw) * Math.cos(cameraPitch) * camDist,
@@ -1219,6 +1493,9 @@ export default function CelestiaWorldCanvas({
               hp: e.hp,
               maxHp: e.template.maxHp,
               isBoss: Boolean(e.template.isBoss),
+              bossPhaseLabel: e.template.isBoss
+                ? getBossPhase(e.hp, e.template.maxHp).label
+                : undefined,
             };
           }
         }
@@ -1238,6 +1515,7 @@ export default function CelestiaWorldCanvas({
           isFlying,
           currentIslandName,
           nearbyNpc: findNearestNpc(),
+          nearbyShrine: findNearestShrine(),
           targetEnemy,
           activeBuffLabel: buffs.length > 0 ? buffs.join(' / ') : null,
           enemiesAlive: runtimeEnemies

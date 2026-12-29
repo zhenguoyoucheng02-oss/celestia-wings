@@ -6,16 +6,22 @@ import {
   Compass,
   Feather,
   Gamepad2,
+  HelpCircle,
   Home,
   Keyboard,
+  Map as MapIcon,
   MessageCircle,
   Smartphone,
   Sparkles,
+  Sun,
+  Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import CelestiaWorldCanvas, {
+  type CombatHitEvent,
   type PendingCastCommand,
+  type PendingWarpCommand,
   type TouchInputRef,
   type WorldTelemetry,
 } from './CelestiaWorldCanvas';
@@ -23,6 +29,8 @@ import AbilityPickerModal from './AbilityPickerModal';
 import { AwakeningModal, GrimoireModal } from './GrimoireModal';
 import TouchControlsOverlay from './TouchControlsOverlay';
 import WorldMinimap from './WorldMinimap';
+import SkyMapModal from './SkyMapModal';
+import HelpModal from './HelpModal';
 import { ABILITIES, CATEGORY_META, getAbilityById } from '@/game/abilities';
 import { getControlHints } from '@/game/inputMap';
 import {
@@ -40,6 +48,14 @@ import {
   type WingStyle,
 } from '@/game/progression';
 import { STORY_CHAPTERS, type AngelNpcDef, type EnemyTemplate } from '@/game/worldData';
+import {
+  SKY_MOODS,
+  getFastTravelTarget,
+  getNextSkyMood,
+  harmonizeShrine,
+  type SkyMoodId,
+  type SkyShrineDef,
+} from '@/game/worldSystems';
 import { celestialAudio } from '@/game/soundFx';
 
 const SAVE_STORAGE_KEY = 'celestia_wings_save_v1';
@@ -52,6 +68,7 @@ const INITIAL_TELEMETRY: WorldTelemetry = {
   isFlying: false,
   currentIslandName: '白銀の王都セレスティア',
   nearbyNpc: null,
+  nearbyShrine: null,
   targetEnemy: null,
   activeBuffLabel: null,
   enemiesAlive: [],
@@ -72,8 +89,13 @@ export default function CelestiaGame() {
   const [savedState, setSavedState] = useState<GameProgressState | null>(null);
   const [gameState, setGameState] = useState<GameProgressState | null>(null);
   const [telemetry, setTelemetry] = useState<WorldTelemetry>(INITIAL_TELEMETRY);
+  const [skyMood, setSkyMood] = useState<SkyMoodId>('noon');
   const [pendingCast, setPendingCast] = useState<PendingCastCommand | null>(null);
+  const [pendingWarp, setPendingWarp] = useState<PendingWarpCommand | null>(null);
+  const [hitBanner, setHitBanner] = useState<CombatHitEvent | null>(null);
   const [grimoireOpen, setGrimoireOpen] = useState(false);
+  const [skyMapOpen, setSkyMapOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [awakeningOpen, setAwakeningOpen] = useState(false);
   const [awakeningSource, setAwakeningSource] = useState<{
     type: 'story' | 'enemy';
@@ -86,7 +108,9 @@ export default function CelestiaGame() {
   const [nowTick, setNowTick] = useState(0);
 
   const castNonceRef = useRef(0);
+  const warpNonceRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchInputRef = useRef<TouchInputRef>({
     moveX: 0,
     moveY: 0,
@@ -101,7 +125,7 @@ export default function CelestiaGame() {
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 3800);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
   }, []);
 
   // Load saved game & detect touch device on mount (async microtask avoids cascading render lint)
@@ -125,6 +149,7 @@ export default function CelestiaGame() {
     });
     return () => {
       cancelled = true;
+      celestialAudio.stopBgm();
     };
   }, []);
 
@@ -139,18 +164,19 @@ export default function CelestiaGame() {
   }, [gameState]);
 
   const resumableSave = gameState ?? savedState;
+  const anyModalOpen = grimoireOpen || skyMapOpen || helpOpen || awakeningOpen || Boolean(dialogue);
 
   // Passive HP / Ether regeneration & cooldown UI tick
   useEffect(() => {
     if (screen !== 'play') return;
     const interval = setInterval(() => {
       setNowTick(Date.now());
-      if (!grimoireOpen && !awakeningOpen && !dialogue) {
+      if (!anyModalOpen) {
         setGameState((prev) => (prev ? regenerateResources(prev, 0.25) : prev));
       }
     }, 250);
     return () => clearInterval(interval);
-  }, [screen, grimoireOpen, awakeningOpen, dialogue]);
+  }, [screen, anyModalOpen]);
 
   const handleConfirmCreator = (
     playerName: string,
@@ -160,6 +186,7 @@ export default function CelestiaGame() {
     const initial = createInitialState(playerName, starterIds, wingStyle);
     setGameState(initial);
     setScreen('play');
+    celestialAudio.startBgm();
     celestialAudio.playAwakening();
     showToast(`天使「${initial.playerName}」が白銀の王都へ降り立ちました！`);
   };
@@ -168,6 +195,7 @@ export default function CelestiaGame() {
     if (!resumableSave) return;
     setGameState(resumableSave);
     setScreen('play');
+    celestialAudio.startBgm();
     showToast(`「${resumableSave.playerName}」の冒険を再開しました`);
   };
 
@@ -178,7 +206,7 @@ export default function CelestiaGame() {
         const result = castAbility(prev, slotIndex, Date.now());
         if (!result.ok) {
           if (result.reason === 'INSUFFICIENT_ETHER') {
-            showToast('エーテルが不足しています（時間経過で自然回復します）');
+            showToast('エーテルが不足しています（時間経過またはスカイリング通過で回復）');
           }
           return prev;
         }
@@ -203,7 +231,6 @@ export default function CelestiaGame() {
           ? npc.dialogues.questComplete ?? npc.dialogues.default
           : npc.dialogues.default;
 
-      // Chapters 1, 3, 4 advance immediately on completing dialogue with their Angel NPC
       const completesChapter =
         isQuestActive && (npc.chapterTrigger === 1 || npc.chapterTrigger === 3 || npc.chapterTrigger === 4)
           ? npc.chapterTrigger
@@ -213,6 +240,66 @@ export default function CelestiaGame() {
     },
     [gameState],
   );
+
+  const handleInteractShrine = useCallback(
+    (shrine: SkyShrineDef) => {
+      setGameState((prev) => {
+        if (!prev) return prev;
+        const res = harmonizeShrine(prev.harmonizedShrines, shrine.id);
+        if (!res.ok || !res.shrine) return prev;
+
+        if (!res.newlyHarmonized) {
+          showToast(`【${res.shrine.name}】${res.shrine.lore}`);
+          return prev;
+        }
+
+        celestialAudio.playShrine();
+        const lockedRemaining = ABILITIES.length - prev.unlockedIds.length;
+        const nextPending = Math.min(lockedRemaining, prev.pendingAwakenings + 1);
+        const earned = nextPending > prev.pendingAwakenings;
+        if (earned) {
+          setAwakeningSource({ type: 'story', label: `${res.shrine.name}の共鳴` });
+          setAwakeningOpen(true);
+        }
+        showToast(`聖壇「${res.shrine.name}」と共鳴！${res.shrine.lore}`);
+
+        return {
+          ...prev,
+          hp: prev.maxHp,
+          ether: prev.maxEther,
+          essence: prev.essence + res.shrine.essenceReward,
+          harmonizedShrines: res.nextDiscoveredIds,
+          pendingAwakenings: nextPending,
+        };
+      });
+    },
+    [showToast],
+  );
+
+  const handleSkyRingBoost = useCallback(
+    (etherGain: number) => {
+      setGameState((prev) =>
+        prev ? { ...prev, ether: Math.min(prev.maxEther, prev.ether + etherGain) } : prev,
+      );
+      showToast(`黄金のスカイリング通過！迅風ブースト＆エーテル +${etherGain}`);
+    },
+    [showToast],
+  );
+
+  const handleCombatHit = useCallback((event: CombatHitEvent) => {
+    setHitBanner(event);
+    if (hitTimerRef.current) clearTimeout(hitTimerRef.current);
+    hitTimerRef.current = setTimeout(() => setHitBanner(null), 900);
+  }, []);
+
+  const handleFastTravel = (islandId: string) => {
+    const target = getFastTravelTarget(islandId);
+    if (!target) return;
+    warpNonceRef.current += 1;
+    setPendingWarp({ nonce: warpNonceRef.current, target });
+    setSkyMapOpen(false);
+    showToast(`光輪転移で「${target.name}」へ到着しました`);
+  };
 
   const handleAdvanceDialogue = () => {
     if (!dialogue) return;
@@ -315,6 +402,12 @@ export default function CelestiaGame() {
     celestialAudio.setMuted(next);
   };
 
+  const cycleSkyMood = () => {
+    const next = getNextSkyMood(skyMood);
+    setSkyMood(next);
+    showToast(`空の情景を「${SKY_MOODS[next].label}」へ切り替えました`);
+  };
+
   const currentChapter = useMemo(() => {
     if (!gameState) return STORY_CHAPTERS[0];
     return STORY_CHAPTERS.find((c) => c.chapter === gameState.storyChapter) ?? null;
@@ -339,23 +432,42 @@ export default function CelestiaGame() {
       <CelestiaWorldCanvas
         mode={screen === 'play' ? 'play' : 'showcase'}
         wingStyle={gameState?.wingStyle ?? 'seraph-white'}
+        skyMood={skyMood}
         storyChapter={gameState?.storyChapter ?? 1}
-        paused={grimoireOpen || awakeningOpen || Boolean(dialogue)}
+        harmonizedShrines={gameState?.harmonizedShrines ?? []}
+        paused={anyModalOpen}
         touchInputRef={touchInputRef}
         pendingCast={pendingCast}
+        pendingWarp={pendingWarp}
         onRequestCastSlot={handleCastSlot}
         onInteractNpc={handleInteractNpc}
+        onInteractShrine={handleInteractShrine}
+        onSkyRingBoost={handleSkyRingBoost}
         onEnemyDefeated={handleEnemyDefeated}
+        onCombatHit={handleCombatHit}
         onPlayerDamaged={handlePlayerDamaged}
         onToggleGrimoire={() => setGrimoireOpen((v) => !v)}
+        onToggleSkyMap={() => setSkyMapOpen((v) => !v)}
         onTelemetry={setTelemetry}
       />
 
       {/* TITLE SCREEN */}
       {screen === 'title' && (
         <div className="relative z-20 flex h-full w-full flex-col items-center justify-between px-4 py-8 sm:py-12">
-          <div className="marble-panel-dark rounded-full px-4 py-1.5 text-center text-xs font-semibold tracking-[0.22em] text-amber-200 uppercase">
-            Celestial Open-World Action RPG
+          <div className="flex items-center gap-2">
+            <div className="marble-panel-dark rounded-full px-4 py-1.5 text-center text-xs font-semibold tracking-[0.22em] text-amber-200 uppercase">
+              Celestial Open-World Action RPG
+            </div>
+            <button
+              id="btn-title-skymood"
+              type="button"
+              onClick={cycleSkyMood}
+              className="marble-panel-dark flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold text-amber-100 hover:border-amber-300"
+              title="空の時刻切替"
+            >
+              <Sun className="h-3.5 w-3.5 text-amber-300" />
+              <span>{SKY_MOODS[skyMood].label}</span>
+            </button>
           </div>
 
           <div className="marble-panel animate-float-slow w-full max-w-xl rounded-3xl px-6 py-7 text-center sm:px-10 sm:py-9">
@@ -487,20 +599,27 @@ export default function CelestiaGame() {
                     効果中: {telemetry.activeBuffLabel}
                   </p>
                 )}
+
+                {gameState.unlockedIds.length >= ABILITIES.length && (
+                  <p className="mt-1.5 flex items-center gap-1 text-[10px] font-bold text-amber-300">
+                    <Trophy className="h-3.5 w-3.5" />
+                    全30天使能力コンプリート達成！
+                  </p>
+                )}
               </div>
 
               {/* Current Story Objective */}
               <div className="marble-panel rounded-2xl px-3.5 py-2 text-xs text-slate-800">
                 <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-amber-800 uppercase">
-                  <Compass className="h-3.5 w-3.5" />
-                  <span>
+                  <Compass className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
                     {currentChapter ? currentChapter.title : '全章クリア・自由探索＆全30能力覚醒'}
                   </span>
                 </div>
                 <p className="mt-0.5 leading-snug text-slate-700">
                   {currentChapter
                     ? currentChapter.objective
-                    : `すべての島を自由に飛び回り、敵を浄化して残り ${
+                    : `すべての島を自由に飛び回り、聖壇や敵浄化で残り ${
                         ABILITIES.length - gameState.unlockedIds.length
                       } 種の能力を解放しましょう！`}
                 </p>
@@ -527,10 +646,9 @@ export default function CelestiaGame() {
               </div>
 
               {telemetry.targetEnemy && (
-                <div className="marble-panel-dark w-72 rounded-2xl px-4 py-2 text-center text-white">
+                <div className="marble-panel-dark w-80 rounded-2xl px-4 py-2 text-center text-white">
                   <p className="text-[10px] font-bold tracking-wider text-rose-300 uppercase">
-                    {telemetry.targetEnemy.isBoss ? 'BOSS — ' : ''}
-                    {telemetry.targetEnemy.title}
+                    {telemetry.targetEnemy.bossPhaseLabel ?? telemetry.targetEnemy.title}
                   </p>
                   <p className="font-serif-jp text-sm font-bold">{telemetry.targetEnemy.name}</p>
                   <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-950/80">
@@ -550,12 +668,12 @@ export default function CelestiaGame() {
 
             {/* Top-Right: Minimap & Utility Controls */}
             <div className="pointer-events-auto flex flex-col items-end gap-2">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap justify-end gap-1.5">
                 <button
                   id="btn-open-grimoire"
                   type="button"
                   onClick={() => setGrimoireOpen(true)}
-                  className="marble-panel flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 hover:bg-white"
+                  className="marble-panel flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 hover:bg-white"
                   title="能力図鑑・装備"
                 >
                   <BookOpen className="h-4 w-4 text-amber-700" />
@@ -563,6 +681,28 @@ export default function CelestiaGame() {
                   <span>
                     {gameState.unlockedIds.length}/{ABILITIES.length}
                   </span>
+                </button>
+
+                <button
+                  id="btn-open-skymap"
+                  type="button"
+                  onClick={() => setSkyMapOpen(true)}
+                  className="marble-panel rounded-xl p-2 text-slate-700 hover:bg-white"
+                  title="天界マップ・光輪転移"
+                  aria-label="天界マップ"
+                >
+                  <MapIcon className="h-4 w-4 text-sky-700" />
+                </button>
+
+                <button
+                  id="btn-cycle-skymood"
+                  type="button"
+                  onClick={cycleSkyMood}
+                  className="marble-panel rounded-xl p-2 text-slate-700 hover:bg-white"
+                  title={`空の情景切替（現在: ${SKY_MOODS[skyMood].label}）`}
+                  aria-label="空の情景切替"
+                >
+                  <Sun className="h-4 w-4 text-amber-600" />
                 </button>
 
                 <button
@@ -585,16 +725,30 @@ export default function CelestiaGame() {
                   type="button"
                   onClick={toggleMute}
                   className="marble-panel rounded-xl p-2 text-slate-700 hover:bg-white"
-                  title="効果音オン/オフ"
-                  aria-label="効果音切替"
+                  title="BGM・効果音オン/オフ"
+                  aria-label="音声切替"
                 >
                   {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                 </button>
 
                 <button
+                  id="btn-open-help"
+                  type="button"
+                  onClick={() => setHelpOpen(true)}
+                  className="marble-panel rounded-xl p-2 text-slate-700 hover:bg-white"
+                  title="操作ガイド"
+                  aria-label="操作ガイド"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </button>
+
+                <button
                   id="btn-return-title"
                   type="button"
-                  onClick={() => setScreen('title')}
+                  onClick={() => {
+                    celestialAudio.stopBgm();
+                    setScreen('title');
+                  }}
                   className="marble-panel rounded-xl p-2 text-slate-700 hover:bg-white"
                   title="タイトルへ戻る"
                   aria-label="タイトルへ戻る"
@@ -603,9 +757,14 @@ export default function CelestiaGame() {
                 </button>
               </div>
 
-              <div className="hidden sm:block">
+              <button
+                type="button"
+                onClick={() => setSkyMapOpen(true)}
+                className="hidden cursor-pointer rounded-full transition hover:scale-105 sm:block"
+                title="クリックして天界マップ（光輪転移）を開く"
+              >
                 <WorldMinimap telemetry={telemetry} storyChapter={gameState.storyChapter} />
-              </div>
+              </button>
 
               {telemetry.gamepadName && (
                 <div className="marble-panel-dark flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-semibold text-amber-200">
@@ -623,9 +782,18 @@ export default function CelestiaGame() {
             </div>
           </div>
 
+          {/* Floating Combat Hit Feedback */}
+          {hitBanner && (
+            <div className="pointer-events-none fixed top-1/3 left-1/2 z-30 -translate-x-1/2 text-center">
+              <div className="rounded-full bg-amber-500/90 px-4 py-1 text-base font-extrabold text-white shadow-lg">
+                -{hitBanner.amount} 聖光ダメージ！
+              </div>
+            </div>
+          )}
+
           {/* Mobile Enemy Bar */}
           {telemetry.targetEnemy && (
-            <div className="pointer-events-none fixed top-40 left-1/2 z-20 w-64 -translate-x-1/2 md:hidden">
+            <div className="pointer-events-none fixed top-44 left-1/2 z-20 w-64 -translate-x-1/2 md:hidden">
               <div className="marble-panel-dark rounded-xl px-3 py-1.5 text-center text-white">
                 <p className="font-serif-jp text-xs font-bold">{telemetry.targetEnemy.name}</p>
                 <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-950/80">
@@ -643,39 +811,55 @@ export default function CelestiaGame() {
             </div>
           )}
 
-          {/* NPC Talk Prompt */}
-          {telemetry.nearbyNpc && !dialogue && !grimoireOpen && !awakeningOpen && (
+          {/* NPC or Shrine Interact Prompt */}
+          {(telemetry.nearbyNpc || telemetry.nearbyShrine) && !anyModalOpen && (
             <div className="fixed bottom-28 left-1/2 z-30 -translate-x-1/2">
-              <button
-                id="btn-talk-npc"
-                type="button"
-                onClick={() => {
-                  if (telemetry.nearbyNpc) handleInteractNpc(telemetry.nearbyNpc);
-                }}
-                className="celestial-btn flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold sm:text-sm"
-              >
-                <MessageCircle className="h-4 w-4" />
-                <span>
-                  [{hints.interact}] {telemetry.nearbyNpc.name}と話す
-                </span>
-              </button>
+              {telemetry.nearbyNpc ? (
+                <button
+                  id="btn-talk-npc"
+                  type="button"
+                  onClick={() => {
+                    if (telemetry.nearbyNpc) handleInteractNpc(telemetry.nearbyNpc);
+                  }}
+                  className="celestial-btn flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold sm:text-sm"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  <span>
+                    [{hints.interact}] {telemetry.nearbyNpc.name}と話す
+                  </span>
+                </button>
+              ) : telemetry.nearbyShrine ? (
+                <button
+                  id="btn-pray-shrine"
+                  type="button"
+                  onClick={() => {
+                    if (telemetry.nearbyShrine) handleInteractShrine(telemetry.nearbyShrine);
+                  }}
+                  className="celestial-btn flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold sm:text-sm"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>
+                    [{hints.interact}] {telemetry.nearbyShrine.name}に祈る
+                  </span>
+                </button>
+              ) : null}
             </div>
           )}
 
           {/* Toast Notification */}
           {toast && (
-            <div className="pointer-events-none fixed top-24 left-1/2 z-40 -translate-x-1/2 px-3">
-              <div className="marble-panel rounded-full px-4 py-2 text-center text-xs font-bold text-slate-900 shadow-lg sm:text-sm">
+            <div className="pointer-events-none fixed top-24 left-1/2 z-40 w-[92vw] max-w-lg -translate-x-1/2 px-2">
+              <div className="marble-panel rounded-2xl px-4 py-2 text-center text-xs font-bold text-slate-900 shadow-lg sm:text-sm">
                 {toast}
               </div>
             </div>
           )}
 
           {/* Smartphone / Tablet Touch Controls */}
-          {showTouchPad && !grimoireOpen && !awakeningOpen && !dialogue && (
+          {showTouchPad && !anyModalOpen && (
             <TouchControlsOverlay
               touchInputRef={touchInputRef}
-              hasNearbyNpc={Boolean(telemetry.nearbyNpc)}
+              hasNearbyNpc={Boolean(telemetry.nearbyNpc || telemetry.nearbyShrine)}
             />
           )}
 
@@ -736,7 +920,7 @@ export default function CelestiaGame() {
             </div>
 
             <div className="hidden rounded-full bg-sky-950/60 px-4 py-1 text-[11px] text-sky-100 backdrop-blur-md sm:block">
-              移動: {hints.move} ・ 飛翔: {hints.fly} ・ 疾走: {hints.dash} ・ カメラ: ドラッグ/Rスティック ・ 図鑑: {hints.grimoire}
+              移動: {hints.move} ・ 飛翔: {hints.fly} ・ 疾走: {hints.dash} ・ 図鑑: {hints.grimoire} ・ 転移: ミニマップクリック
             </div>
           </div>
 
@@ -772,7 +956,7 @@ export default function CelestiaGame() {
             </div>
           )}
 
-          {/* 30-Ability Grimoire & Loadout Modal */}
+          {/* Modals */}
           {grimoireOpen && (
             <GrimoireModal
               state={gameState}
@@ -781,7 +965,18 @@ export default function CelestiaGame() {
             />
           )}
 
-          {/* Ability Awakening Modal */}
+          {skyMapOpen && (
+            <SkyMapModal
+              currentIslandName={telemetry.currentIslandName}
+              storyChapter={gameState.storyChapter}
+              harmonizedShrines={gameState.harmonizedShrines}
+              onFastTravel={handleFastTravel}
+              onClose={() => setSkyMapOpen(false)}
+            />
+          )}
+
+          {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
+
           {awakeningOpen && awakeningCandidates.length > 0 && (
             <AwakeningModal
               candidates={awakeningCandidates}

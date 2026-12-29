@@ -729,3 +729,131 @@ export function createSkyBalloon(color: string): THREE.Group {
 
   return group;
 }
+
+export function createSkyRingMesh(): THREE.Group {
+  const group = new THREE.Group();
+  const outer = new THREE.Mesh(
+    new THREE.TorusGeometry(3.2, 0.16, 10, 32),
+    new THREE.MeshStandardMaterial({
+      color: '#fef08a',
+      emissive: '#f59e0b',
+      emissiveIntensity: 1.2,
+      metalness: 0.7,
+      roughness: 0.2,
+    }),
+  );
+  group.add(outer);
+
+  const inner = new THREE.Mesh(
+    new THREE.TorusGeometry(2.55, 0.08, 8, 28),
+    new THREE.MeshBasicMaterial({
+      color: '#7dd3fc',
+      transparent: true,
+      opacity: 0.75,
+    }),
+  );
+  group.add(inner);
+
+  return group;
+}
+
+export function createSkyShrineMesh(accentColor: string): {
+  group: THREE.Group;
+  crystal: THREE.Mesh;
+  beacon: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+  const marbleMat = new THREE.MeshStandardMaterial({ color: '#faf8f2', roughness: 0.35 });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: '#e0b354',
+    metalness: 0.75,
+    roughness: 0.25,
+  });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.8, 0.5, 8), marbleMat);
+  base.position.y = 0.25;
+  group.add(base);
+
+  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 1.0, 1.6, 8), marbleMat);
+  pedestal.position.y = 1.25;
+  group.add(pedestal);
+
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.08, 8, 24), goldMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 2.1;
+  group.add(ring);
+
+  const crystal = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.72, 0),
+    new THREE.MeshStandardMaterial({
+      color: accentColor,
+      emissive: accentColor,
+      emissiveIntensity: 1.4,
+      roughness: 0.15,
+    }),
+  );
+  crystal.position.y = 3.1;
+  group.add(crystal);
+
+  const beacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.65, 24, 10, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: accentColor,
+      transparent: true,
+      opacity: 0.26,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  beacon.position.y = 12.5;
+  group.add(beacon);
+
+  return { group, crystal, beacon };
+}
+
+export interface DoveAgent {
+  group: THREE.Group;
+  leftWing: THREE.Mesh;
+  rightWing: THREE.Mesh;
+  orbitRadius: number;
+  orbitSpeed: number;
+  altitude: number;
+  phase: number;
+}
+
+export function createDoveFlock(count = 14): DoveAgent[] {
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    emissive: '#fffbeb',
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+  });
+  const doves: DoveAgent[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.65, 6), mat);
+    body.rotation.x = Math.PI / 2;
+    group.add(body);
+
+    const wingGeo = new THREE.BoxGeometry(0.65, 0.04, 0.24);
+    const leftWing = new THREE.Mesh(wingGeo, mat);
+    leftWing.position.set(-0.32, 0.04, 0);
+    const rightWing = new THREE.Mesh(wingGeo, mat);
+    rightWing.position.set(0.32, 0.04, 0);
+    group.add(leftWing, rightWing);
+
+    doves.push({
+      group,
+      leftWing,
+      rightWing,
+      orbitRadius: 24 + (i % 5) * 9,
+      orbitSpeed: 0.24 + (i % 4) * 0.05,
+      altitude: 14 + (i % 6) * 4.5,
+      phase: (i / count) * Math.PI * 2,
+    });
+  }
+
+  return doves;
+}
+

@@ -97,6 +97,7 @@ export function pollGamepad(prevButtons: boolean[]): {
   interactPressed: boolean;
   abilityPressed: [boolean, boolean, boolean];
   openGrimoirePressed: boolean;
+  openMapPressed: boolean;
   nextButtons: boolean[];
 } {
   if (typeof navigator === 'undefined' || !navigator.getGamepads) {
@@ -115,6 +116,7 @@ export function pollGamepad(prevButtons: boolean[]): {
       interactPressed: false,
       abilityPressed: [false, false, false],
       openGrimoirePressed: false,
+      openMapPressed: false,
       nextButtons: prevButtons,
     };
   }
@@ -144,6 +146,7 @@ export function pollGamepad(prevButtons: boolean[]): {
       interactPressed: false,
       abilityPressed: [false, false, false],
       openGrimoirePressed: false,
+      openMapPressed: false,
       nextButtons: [],
     };
   }
@@ -172,6 +175,7 @@ export function pollGamepad(prevButtons: boolean[]): {
     interactPressed: justPressed(4) || justPressed(1),
     abilityPressed: [justPressed(2), justPressed(3), justPressed(5)],
     openGrimoirePressed: justPressed(9),
+    openMapPressed: justPressed(8),
     nextButtons: currentButtons,
   };
 }
