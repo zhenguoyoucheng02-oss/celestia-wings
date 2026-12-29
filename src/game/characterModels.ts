@@ -7,6 +7,7 @@ import { optimizeStaticGroup } from './meshOptimizer';
 export interface HeroCharacterRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  headGroup: THREE.Group;
   leftWing: THREE.Group;
   rightWing: THREE.Group;
   lowerLeftWing?: THREE.Group;
@@ -20,6 +21,7 @@ export interface HeroCharacterRig {
   halo: THREE.Group;
   orbitProp?: THREE.Group;
   shieldBubble: THREE.Mesh;
+  setBlinking: (blinking: boolean) => void;
 }
 
 export interface PegasusRig {
@@ -50,69 +52,127 @@ const WING_PALETTES: Record<WingStyle, { primary: string; tip: string; halo: str
  * Generates a high-craft painted anime-fantasy face texture (eyes with dual catchlights,
  * eyelashes, delicate brows, soft blush, warm skin shading) mapped onto the head sphere.
  */
-function createAnimeFaceTexture(eyeColor: string, isCorrupted: boolean): THREE.CanvasTexture {
+function createAnimeFaceTexture(
+  eyeColor: string,
+  isCorrupted: boolean,
+  blinkClosed = false,
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = 512;
+  canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(2, 2);
 
-  // Base warm porcelain skin (or pale dusk for fallen angels)
-  ctx.fillStyle = isCorrupted ? '#d2cde3' : '#ffe9d6';
+  // Base warm porcelain skin with subtle vertical SSS warmth gradient
+  const skinGrad = ctx.createLinearGradient(0, 60, 0, 220);
+  skinGrad.addColorStop(0, isCorrupted ? '#d5d0e6' : '#ffecd9');
+  skinGrad.addColorStop(0.6, isCorrupted ? '#cdc7e0' : '#ffe6d0');
+  skinGrad.addColorStop(1, isCorrupted ? '#bfb7d6' : '#fad4bc');
+  ctx.fillStyle = skinGrad;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle nose-bridge & cheek warmth
-  const cheekGradL = ctx.createRadialGradient(90, 162, 2, 90, 162, 19);
-  cheekGradL.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.24)' : 'rgba(244,132,132,0.4)');
-  cheekGradL.addColorStop(1, 'rgba(244,132,132,0)');
+  // Subtle nose-bridge & cheek SSS warmth
+  const cheekGradL = ctx.createRadialGradient(90, 162, 2, 90, 162, 21);
+  cheekGradL.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.26)' : 'rgba(244,124,118,0.42)');
+  cheekGradL.addColorStop(1, 'rgba(244,124,118,0)');
   ctx.fillStyle = cheekGradL;
-  ctx.fillRect(68, 140, 44, 44);
+  ctx.fillRect(66, 138, 48, 48);
 
-  const cheekGradR = ctx.createRadialGradient(166, 162, 2, 166, 162, 19);
-  cheekGradR.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.24)' : 'rgba(244,132,132,0.4)');
-  cheekGradR.addColorStop(1, 'rgba(244,132,132,0)');
+  const cheekGradR = ctx.createRadialGradient(166, 162, 2, 166, 162, 21);
+  cheekGradR.addColorStop(0, isCorrupted ? 'rgba(139,92,246,0.26)' : 'rgba(244,124,118,0.42)');
+  cheekGradR.addColorStop(1, 'rgba(244,124,118,0)');
   ctx.fillStyle = cheekGradR;
-  ctx.fillRect(144, 140, 44, 44);
+  ctx.fillRect(142, 138, 48, 48);
 
   // Draw expressive anime eyes at UV front center (x=128, y=144 — unobstructed below bangs!)
   const drawEye = (cx: number, flip: number) => {
     ctx.save();
-    // Sclera
+    if (blinkClosed) {
+      ctx.strokeStyle = '#1e1b2e';
+      ctx.lineWidth = 3.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(cx, 143, 14, Math.PI * 0.14, Math.PI * 0.86);
+      ctx.stroke();
+
+      ctx.strokeStyle = isCorrupted ? '#3b2c59' : '#785a3a';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(cx - 13, 125);
+      ctx.quadraticCurveTo(cx, 121, cx + 13, 126);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // Sclera with soft upper eyelid shadow
     ctx.fillStyle = isCorrupted ? '#1e1633' : '#ffffff';
     ctx.beginPath();
-    ctx.ellipse(cx, 144, 15, 14.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, 144, 15.2, 14.6, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Iris gradient
+    // Rich multi-layered iris gradient
     const ig = ctx.createLinearGradient(cx, 130, cx, 158);
-    ig.addColorStop(0, '#0f172a');
-    ig.addColorStop(0.45, eyeColor);
-    ig.addColorStop(1, isCorrupted ? '#fda4af' : '#fef08a');
+    ig.addColorStop(0, '#0b1224');
+    ig.addColorStop(0.42, eyeColor);
+    ig.addColorStop(0.85, isCorrupted ? '#fda4af' : '#fef08a');
+    ig.addColorStop(1, '#ffffff');
     ctx.fillStyle = ig;
     ctx.beginPath();
-    ctx.ellipse(cx, 145, 10.5, 12.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, 145, 10.8, 12.4, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Radial iris fiber spokes for crystalline anime-eye depth
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 0.7;
+    for (let a = 0; a < 12; a++) {
+      const ang = (a / 12) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * 4.5, 145 + Math.sin(ang) * 5.2);
+      ctx.lineTo(cx + Math.cos(ang) * 10.0, 145 + Math.sin(ang) * 11.2);
+      ctx.stroke();
+    }
+
+    // Outer limbal ring
+    ctx.strokeStyle = 'rgba(15,23,42,0.55)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(cx, 145, 10.8, 12.4, 0, 0, Math.PI * 2);
+    ctx.stroke();
 
     // Pupil
-    ctx.fillStyle = isCorrupted ? '#f43f5e' : '#0f172a';
+    ctx.fillStyle = isCorrupted ? '#f43f5e' : '#0b1224';
     ctx.beginPath();
-    ctx.ellipse(cx, 145, 4.6, 5.8, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, 145, 4.5, 5.7, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Dual starlight catchlights
+    // Lower corneal crescent bounce + dual starlight catchlights
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(cx, 145, 8.6, Math.PI * 0.2, Math.PI * 0.8);
+    ctx.stroke();
+
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(cx - 3.8 * flip, 138, 3.6, 0, Math.PI * 2);
+    ctx.arc(cx - 3.8 * flip, 138, 3.7, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
     ctx.arc(cx + 3.2 * flip, 151, 2.0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Upper curved eyelash
+    // Upper & delicate lower eyelash
     ctx.strokeStyle = '#1e1b2e';
-    ctx.lineWidth = 4.0;
+    ctx.lineWidth = 4.1;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(cx, 146, 15.5, Math.PI * 1.12, Math.PI * 1.88);
+    ctx.arc(cx, 146, 15.6, Math.PI * 1.11, Math.PI * 1.89);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(30,27,46,0.45)';
+    ctx.beginPath();
+    ctx.arc(cx, 145, 14.5, Math.PI * 0.22, Math.PI * 0.78);
     ctx.stroke();
 
     // Eyebrow
@@ -128,10 +188,10 @@ function createAnimeFaceTexture(eyeColor: string, isCorrupted: boolean): THREE.C
   drawEye(102, 1);
   drawEye(154, -1);
 
-  // Delicate nose shadow & serene smile
-  ctx.fillStyle = 'rgba(180,120,90,0.4)';
+  // Delicate nose shadow & serene smile with subtle lip gloss
+  ctx.fillStyle = 'rgba(180,120,90,0.42)';
   ctx.beginPath();
-  ctx.arc(128, 161, 2.2, 0, Math.PI * 2);
+  ctx.arc(128, 161, 2.1, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.strokeStyle = isCorrupted ? '#5b3a63' : '#c97263';
@@ -260,9 +320,37 @@ function getCachedWingGeometry(side: -1 | 1): CachedWingGeometrySet {
   return set;
 }
 
+let CACHED_FEATHER_BARB_TEX: THREE.CanvasTexture | null = null;
+function getFeatherBarbTexture(): THREE.CanvasTexture {
+  if (CACHED_FEATHER_BARB_TEX) return CACHED_FEATHER_BARB_TEX;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#f8f9fc';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle diagonal feather barbs for organic plume texture
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.35)';
+  ctx.lineWidth = 1.2;
+  for (let i = -size; i < size * 2; i += 6) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + 48, size);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  CACHED_FEATHER_BARB_TEX = tex;
+  return tex;
+}
+
 /**
  * Builds a 3-layer articulated angelic wing (17 sculpted feathers merged into 3 draw calls)
- * with backlit SSS glow & curved arch anatomy.
+ * with backlit SSS glow, feather-barb micro-detail & curved arch anatomy.
  */
 function buildArticulatedWing(options: {
   side: -1 | 1;
@@ -275,14 +363,17 @@ function buildArticulatedWing(options: {
   const { side, primaryColor, tipColor, goldMat, scale = 1, isCorrupted = false } = options;
   const pivot = new THREE.Group();
   const geos = getCachedWingGeometry(side);
+  const featherTex = getFeatherBarbTexture();
 
-  // Fast PBR material with backlit SSS emissive glow (60% lower fragment cost than MeshPhysicalMaterial)
+  // Fast PBR material with backlit SSS emissive glow + barb map (single-pass, 60% faster than MeshPhysicalMaterial)
   const primaryMat = new THREE.MeshStandardMaterial({
     color: primaryColor,
-    roughness: 0.34,
-    metalness: 0.06,
-    emissive: new THREE.Color(isCorrupted ? tipColor : primaryColor),
-    emissiveIntensity: isCorrupted ? 0.18 : 0.24,
+    map: featherTex,
+    roughness: 0.36,
+    metalness: 0.04,
+    emissive: new THREE.Color(isCorrupted ? tipColor : '#fff4d6'),
+    emissiveMap: featherTex,
+    emissiveIntensity: isCorrupted ? 0.18 : 0.28,
   });
 
   const tipMat = new THREE.MeshStandardMaterial({
@@ -493,8 +584,10 @@ export function createHeroCharacter(options: {
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: cfg.skin,
-    roughness: 0.52,
+    roughness: 0.48,
     metalness: 0.02,
+    emissive: new THREE.Color(isEnemy ? '#2e1d4a' : '#f48a72'),
+    emissiveIntensity: isEnemy ? 0.08 : 0.14,
   });
 
   const bootMat = new THREE.MeshStandardMaterial({
@@ -688,12 +781,22 @@ export function createHeroCharacter(options: {
   headGroup.position.y = 1.8;
   bodyGroup.add(headGroup);
 
-  const faceTex = createAnimeFaceTexture(cfg.eye, isEnemy);
+  const faceTex = createAnimeFaceTexture(cfg.eye, isEnemy, false);
+  const faceBlinkTex = createAnimeFaceTexture(cfg.eye, isEnemy, true);
   const faceMat = new THREE.MeshStandardMaterial({
     map: faceTex,
-    roughness: 0.46,
+    roughness: 0.44,
     metalness: 0.02,
+    emissive: new THREE.Color(isEnemy ? '#281840' : '#f7a58c'),
+    emissiveIntensity: isEnemy ? 0.06 : 0.1,
   });
+  let currentlyBlinking = false;
+  const setBlinking = (blinking: boolean) => {
+    if (currentlyBlinking === blinking) return;
+    currentlyBlinking = blinking;
+    faceMat.map = blinking ? faceBlinkTex : faceTex;
+    faceMat.needsUpdate = true;
+  };
   const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.185, 20, 18), faceMat);
   // Rotate sphere so UV center (u=0.5) faces +Z (front of character)
   headMesh.rotation.y = -Math.PI / 2;
@@ -978,6 +1081,7 @@ export function createHeroCharacter(options: {
 
   // Batch static torso/armor/skirt/head-hair meshes & per-limb pieces while preserving all articulated pivots!
   const dynamicNodes: Array<THREE.Object3D | undefined> = [
+    headGroup,
     leftWing,
     rightWing,
     lowerLeftWing,
@@ -995,6 +1099,7 @@ export function createHeroCharacter(options: {
     if (node) node.userData.keepDynamic = true;
   }
   optimizeStaticGroup(bodyGroup);
+  optimizeStaticGroup(headGroup);
   optimizeStaticGroup(leftLeg);
   optimizeStaticGroup(rightLeg);
   optimizeStaticGroup(leftArm);
@@ -1008,6 +1113,7 @@ export function createHeroCharacter(options: {
   return {
     root,
     bodyGroup,
+    headGroup,
     leftWing,
     rightWing,
     lowerLeftWing,
@@ -1021,6 +1127,7 @@ export function createHeroCharacter(options: {
     halo,
     orbitProp,
     shieldBubble,
+    setBlinking,
   };
 }
 

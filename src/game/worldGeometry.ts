@@ -3,6 +3,8 @@ import { WORLD_BRIDGES, WORLD_ISLANDS, type BridgeDef, type IslandDef } from './
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { optimizeStaticGroup } from './meshOptimizer';
 
+export const WORLD_WIND_UNIFORM = { value: 0 };
+
 /**
  * Computes walkable ground height at (x, z) across all floating islands and stone bridges.
  * Returns null when over open sky/clouds.
@@ -47,7 +49,7 @@ export function getSurfaceHeightAt(x: number, z: number): number | null {
 }
 
 export function createSkyDome(): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(420, 36, 24);
+  const geo = new THREE.SphereGeometry(580, 36, 24);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -82,6 +84,11 @@ export function createSkyDome(): THREE.Mesh {
         } else {
           col = mix(horizonColor, bottomColor, smoothstep(0.0, -0.35, h));
         }
+        // Subtle procedural high-altitude cirrus wisps
+        float az = atan(vWorldDir.z, vWorldDir.x);
+        float cirrus = sin(az * 5.0 + h * 18.0) * sin(az * 9.0 - h * 11.0);
+        float cirrusMask = smoothstep(0.06, 0.38, h) * smoothstep(0.75, 0.28, h);
+        col = mix(col, mix(horizonColor, vec3(1.0), 0.65), max(0.0, cirrus) * cirrusMask * 0.16);
         // Mie-like atmospheric solar scattering glow
         float sunDot = max(dot(vWorldDir, sunDir), 0.0);
         col += vec3(1.0, 0.92, 0.72) * pow(sunDot, 12.0) * 0.42;
@@ -538,6 +545,19 @@ export function buildIslandMesh(
       emissive: new THREE.Color('#277a42'),
       emissiveIntensity: 0.22,
     });
+    leafMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = WORLD_WIND_UNIFORM;
+      shader.vertexShader =
+        `uniform float uWindTime;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           float swayPhase = position.x * 0.45 + position.z * 0.35 + uWindTime * 1.9;
+           float heightFactor = max(0.0, transformed.y - 1.5) * 0.045;
+           transformed.x += sin(swayPhase) * heightFactor;
+           transformed.z += cos(swayPhase * 0.85) * heightFactor * 0.7;`,
+        );
+    };
     const roseMat = new THREE.MeshStandardMaterial({
       color: island.theme === 'rainbow' ? '#f9a8d4' : '#fffdf7',
       emissive: island.theme === 'rainbow' ? '#db2777' : '#fef3c7',
@@ -584,18 +604,30 @@ export function buildIslandMesh(
     }
   }
 
-  // 9. Animated UV-Scrolling Crystal Waterfalls & Mist Spray
+  // 9. Reflective PBR Waterfalls, Crest Foam & Plunge Mist Spray
   if (island.hasWaterfall) {
-    const wfMat = new THREE.MeshBasicMaterial({
+    const wfMat = new THREE.MeshStandardMaterial({
       map: textures.waterfall,
+      color: '#e0f7ff',
+      roughness: 0.14,
+      metalness: 0.28,
+      envMapIntensity: 1.5,
+      emissive: new THREE.Color('#7dd3fc'),
+      emissiveIntensity: 0.28,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.88,
       side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const foamMat = new THREE.MeshBasicMaterial({
+      color: '#f0f9ff',
+      transparent: true,
+      opacity: 0.56,
       depthWrite: false,
     });
     const angles = [0.65, 2.35];
     for (const a of angles) {
-      const wf = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 29), wfMat);
+      const wf = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 29), wfMat);
       wf.position.set(
         Math.cos(a) * (island.radius - 0.15),
         -14.2,
@@ -609,17 +641,25 @@ export function buildIslandMesh(
       group.add(wf);
       animatedParts.waterfalls.push(wf);
 
-      const mist = new THREE.Mesh(
-        new THREE.SphereGeometry(2.5, 12, 8),
-        new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.45 }),
-      );
-      mist.scale.set(1.4, 0.55, 1.4);
-      mist.position.set(
+      // Lip foam crest
+      const crestMist = new THREE.Mesh(new THREE.SphereGeometry(2.5, 12, 8), foamMat);
+      crestMist.scale.set(1.5, 0.52, 1.4);
+      crestMist.position.set(
         Math.cos(a) * (island.radius - 0.25),
         -0.25,
         Math.sin(a) * (island.radius - 0.25),
       );
-      group.add(mist);
+      group.add(crestMist);
+
+      // Plunge spray ring into cloud sea below
+      const plungeMist = new THREE.Mesh(new THREE.SphereGeometry(3.4, 12, 8), foamMat);
+      plungeMist.scale.set(1.7, 0.48, 1.7);
+      plungeMist.position.set(
+        Math.cos(a) * (island.radius + 0.35),
+        -27.5,
+        Math.sin(a) * (island.radius + 0.35),
+      );
+      group.add(plungeMist);
     }
   }
 
@@ -914,4 +954,221 @@ export function createDoveFlock(count = 16): DoveAgent[] {
   }
 
   return doves;
+}
+
+/**
+ * Distant floating archipelago silhouettes (14 horizon spires & citadels) merged into 2-3 draw calls
+ * to create Zelda-style aerial-perspective scale and open-world vistas.
+ */
+export function createDistantHorizonIslands(): THREE.Group {
+  const group = new THREE.Group();
+  const cliffMat = new THREE.MeshStandardMaterial({
+    color: '#9dbfe0',
+    roughness: 0.9,
+    metalness: 0.05,
+    fog: true,
+  });
+  const topMat = new THREE.MeshStandardMaterial({
+    color: '#dcebf7',
+    roughness: 0.8,
+    metalness: 0.05,
+    fog: true,
+  });
+  const spireGoldMat = new THREE.MeshStandardMaterial({
+    color: '#f5d78c',
+    emissive: '#fbbf24',
+    emissiveIntensity: 0.35,
+    roughness: 0.35,
+    metalness: 0.65,
+    fog: true,
+  });
+
+  const count = 14;
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * Math.PI * 2 + 0.18;
+    const dist = 205 + (i % 4) * 32;
+    const px = Math.cos(angle) * dist;
+    const pz = Math.sin(angle) * dist;
+    const py = -4 + ((i * 7) % 5) * 9.5;
+    const radius = 14 + (i % 3) * 8;
+    const depth = 22 + (i % 4) * 10;
+
+    const cliff = new THREE.Mesh(new THREE.ConeGeometry(radius, depth, 7), cliffMat);
+    cliff.position.set(px, py - depth * 0.5, pz);
+    cliff.rotation.x = Math.PI;
+    cliff.rotation.y = i * 0.7;
+    group.add(cliff);
+
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.96, radius * 0.88, 2.8, 7), topMat);
+    cap.position.set(px, py + 0.8, pz);
+    group.add(cap);
+
+    // Every 3rd distant island has a slender celestial spire + faint golden halo
+    if (i % 3 === 0) {
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(2.6, 22, 6), topMat);
+      spire.position.set(px, py + 12, pz);
+      group.add(spire);
+
+      const halo = new THREE.Mesh(new THREE.TorusGeometry(6.5, 0.38, 6, 20), spireGoldMat);
+      halo.position.set(px, py + 24, pz);
+      halo.rotation.y = angle;
+      group.add(halo);
+    }
+  }
+
+  optimizeStaticGroup(group);
+  return group;
+}
+
+function createSoftCloudPuffTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const blobs = [
+      { x: 64, y: 66, r: 46, a: 0.75 },
+      { x: 42, y: 72, r: 34, a: 0.55 },
+      { x: 86, y: 72, r: 34, a: 0.55 },
+      { x: 54, y: 50, r: 32, a: 0.5 },
+      { x: 76, y: 52, r: 30, a: 0.45 },
+    ];
+    for (const b of blobs) {
+      const grad = ctx.createRadialGradient(b.x, b.y, 2, b.x, b.y, b.r);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${b.a})`);
+      grad.addColorStop(0.55, `rgba(244, 249, 255, ${b.a * 0.65})`);
+      grad.addColorStop(1, 'rgba(230, 242, 255, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export interface LayeredCloudSystem {
+  group: THREE.Group;
+  update: (elapsed: number, cameraPos: THREE.Vector3, tintHex: THREE.Color) => void;
+  dispose: () => void;
+}
+
+/**
+ * Multi-layered soft volumetric-look cloud sea + high drifting cirrus wisps using InstancedMesh (2 draw calls total).
+ */
+export function createLayeredCloudSystem(isSoftwareGpu: boolean): LayeredCloudSystem {
+  const group = new THREE.Group();
+  const cloudTex = createSoftCloudPuffTexture();
+
+  const lowerCount = isSoftwareGpu ? 34 : 64;
+  const highCount = isSoftwareGpu ? 16 : 28;
+
+  const lowerGeo = new THREE.PlaneGeometry(1, 1);
+  const lowerMat = new THREE.MeshBasicMaterial({
+    map: cloudTex,
+    color: '#ffffff',
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+  const lowerMesh = new THREE.InstancedMesh(lowerGeo, lowerMat, lowerCount);
+  group.add(lowerMesh);
+
+  const highGeo = new THREE.PlaneGeometry(1, 1);
+  const highMat = new THREE.MeshBasicMaterial({
+    map: cloudTex,
+    color: '#f8fcff',
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+  const highMesh = new THREE.InstancedMesh(highGeo, highMat, highCount);
+  group.add(highMesh);
+
+  interface CloudItem {
+    baseX: number;
+    y: number;
+    z: number;
+    sx: number;
+    sy: number;
+    speed: number;
+    phase: number;
+  }
+
+  const lowerItems: CloudItem[] = [];
+  for (let i = 0; i < lowerCount; i++) {
+    const angle = (i / lowerCount) * Math.PI * 2 + (i % 5) * 0.35;
+    const dist = 16 + ((i * 41) % 190);
+    lowerItems.push({
+      baseX: Math.cos(angle) * dist,
+      y: -26 + (i % 5) * 3.1,
+      z: Math.sin(angle) * dist,
+      sx: 34 + (i % 4) * 12,
+      sy: 16 + (i % 3) * 5,
+      speed: 0.35 + (i % 4) * 0.16,
+      phase: i * 0.7,
+    });
+  }
+
+  const highItems: CloudItem[] = [];
+  for (let i = 0; i < highCount; i++) {
+    const angle = (i / highCount) * Math.PI * 2 + 0.4;
+    const dist = 95 + ((i * 53) % 165);
+    highItems.push({
+      baseX: Math.cos(angle) * dist,
+      y: 38 + (i % 4) * 6.5,
+      z: Math.sin(angle) * dist,
+      sx: 44 + (i % 4) * 14,
+      sy: 15 + (i % 3) * 4,
+      speed: 0.65 + (i % 3) * 0.25,
+      phase: i * 1.1,
+    });
+  }
+
+  const dummy = new THREE.Object3D();
+
+  const update = (elapsed: number, cameraPos: THREE.Vector3, tintColor: THREE.Color) => {
+    lowerMat.color.copy(tintColor);
+    highMat.color.copy(tintColor).lerp(new THREE.Color('#ffffff'), 0.45);
+
+    for (let i = 0; i < lowerItems.length; i++) {
+      const c = lowerItems[i];
+      const x = c.baseX + Math.sin(elapsed * 0.05 * c.speed + c.phase) * 14;
+      dummy.position.set(x, c.y, c.z);
+      dummy.lookAt(cameraPos.x, c.y + 8, cameraPos.z);
+      dummy.scale.set(c.sx, c.sy, 1);
+      dummy.updateMatrix();
+      lowerMesh.setMatrixAt(i, dummy.matrix);
+    }
+    lowerMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < highItems.length; i++) {
+      const c = highItems[i];
+      const x = c.baseX + Math.sin(elapsed * 0.04 * c.speed + c.phase) * 20;
+      dummy.position.set(x, c.y, c.z);
+      dummy.lookAt(cameraPos.x, c.y, cameraPos.z);
+      dummy.scale.set(c.sx, c.sy, 1);
+      dummy.updateMatrix();
+      highMesh.setMatrixAt(i, dummy.matrix);
+    }
+    highMesh.instanceMatrix.needsUpdate = true;
+  };
+
+  const dispose = () => {
+    lowerGeo.dispose();
+    lowerMat.dispose();
+    highGeo.dispose();
+    highMat.dispose();
+    cloudTex.dispose();
+  };
+
+  return { group, update, dispose };
 }

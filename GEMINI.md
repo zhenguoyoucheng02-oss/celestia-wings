@@ -13,8 +13,12 @@ This repository follows the user's mandatory global rules across all projects:
 8. **Strict No-Deploy Guardrail**: Never deploy or publish until the user explicitly instructs to deploy/publish.
 9. **Cycle Reporting**: Report Before vs After differences, evaluation results, and adoption rationale after every cycle.
 
-## 2. 3D & Visual Craft Standard (Step-by-Step)
-- Deliberately craft **光 (light)・影 (shadow)・反射 (reflection)・質感 (materiality)・空気感 (atmosphere)** — never settle for vague "make it realistic".
+## 2. 3D, Character, World & Visual Craft Standard (Highest-Impact-First, Step-by-Step)
+- Deliberately craft **光 (light)・影 (shadow)・反射 (reflection)・質感 (materiality)・空気感 (atmosphere)・生命感 (life & motion)** — never settle for vague "make it realistic".
+- **Incremental Rule**: Never change everything at once. Improve **one highest-impact element at a time**, presenting **Before vs After** screenshots for each step.
+- **Character Realism**: Fine face/eye/skin/hair/feather/cloth textures; smoothly blended locomotion (idle/walk/run/jump/fly/land/turn); spring-physics hair/cape/wings with wind; breathing, blinking, gaze tracking, and per-foot ground IK.
+- **Living World & Atmosphere**: Height-layered fog, aerial perspective, volumetric/layered clouds, distant horizon vistas, time-of-day & biome lighting, reflective water + waterfall foam, wind-swaying foliage, flocking birds, and light particles.
+- **Camera & Controls**: Spring-damped follow camera, speed-reactive FOV/lag, landing feedback, flight banking, obstacle avoidance, and zero-lag controls.
 - Apply the following 12 techniques one by one as needed, comparing **Before vs After** visually in each step:
   1. HDRI
   2. パーティクル (Particles)
