@@ -14,6 +14,7 @@ export interface ProceduralTextureLibrary {
   readonly cliffRock: PbrTextureSet;
   readonly meadowGrass: PbrTextureSet;
   readonly waterfall: THREE.CanvasTexture;
+  readonly waterNormal: THREE.CanvasTexture;
   readonly featherAlpha: THREE.CanvasTexture;
   readonly dispose: () => void;
 }
@@ -342,6 +343,23 @@ export function createProceduralTextureLibrary(
   const waterfall = configureTexture(wfCanvas, 1, 2, true, anisotropy);
   disposable.push(waterfall);
 
+  // 7b. Tileable Water Ripple Normal Map (Sacred Spring Pools & Streams)
+  const wSize = 128;
+  const wHeights = new Float32Array(wSize * wSize);
+  for (let y = 0; y < wSize; y++) {
+    const v = y / wSize;
+    for (let x = 0; x < wSize; x++) {
+      const u = x / wSize;
+      const n1 = fbmTileable(u, v, 6, 3, 211);
+      const waveA = Math.sin((u * 4 + v * 2 + n1 * 0.6) * Math.PI * 2) * 0.35;
+      const waveB = Math.cos((u * 2 - v * 5 + n1 * 0.5) * Math.PI * 2) * 0.3;
+      wHeights[y * wSize + x] = n1 * 0.35 + waveA + waveB;
+    }
+  }
+  const waterNormalCanvas = heightToNormalCanvas(wHeights, wSize, 2.8);
+  const waterNormal = configureTexture(waterNormalCanvas, 3, 3, false, anisotropy);
+  disposable.push(waterNormal);
+
   // 8. Luminous Soft Feather / Petal Particle Sprite
   const fCanvas = document.createElement('canvas');
   fCanvas.width = 64;
@@ -367,6 +385,7 @@ export function createProceduralTextureLibrary(
     cliffRock,
     meadowGrass,
     waterfall,
+    waterNormal,
     featherAlpha,
     dispose: () => {
       for (const t of disposable) t.dispose();

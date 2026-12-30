@@ -15,6 +15,7 @@ import {
   buildIslandMesh,
   createDistantHorizonIslands,
   createDoveFlock,
+  createInteractiveMeadowGrass,
   createLayeredCloudSystem,
   createRainbowArc,
   createSkyBalloon,
@@ -22,8 +23,9 @@ import {
   createSkyRingMesh,
   createSkyShrineMesh,
   createVolumetricSunbeams,
+  getPlazaRadius,
   getSurfaceHeightAt,
-  WORLD_WIND_UNIFORM,
+  WORLD_WATER_POOLS,
 } from '@/game/worldGeometry';
 import {
   createHeroCharacter,
@@ -32,11 +34,28 @@ import {
   type HeroCharacterRig,
 } from '@/game/characterModels';
 import {
+  computeArticulatedLimbPose,
   computeFootIkOffsets,
   createSpringState,
+  detectClimbableWall,
+  stepClimbMovement,
+  stepSlideMovement,
   stepSpring,
+  type LocomotionMode,
 } from '@/game/characterPhysics';
 import { createProceduralTextureLibrary } from '@/game/proceduralTextures';
+import {
+  classifyCastElement,
+  createWorldInteractionSystem,
+  type InteractionElement,
+} from '@/game/worldInteractions';
+import {
+  createEnemyAiBrain,
+  evaluateNpcAi,
+  stepEnemyAi,
+  triggerEnemyStagger,
+  type EnemyAiBrain,
+} from '@/game/situationalAi';
 import {
   SKY_MOODS,
   SKY_RINGS,
@@ -93,6 +112,8 @@ export interface WorldTelemetry {
   controlScheme: ControlScheme;
   gamepadName: string | null;
   fps: number;
+  vigor?: number;
+  locomotionMode?: LocomotionMode;
 }
 
 export interface PendingCastCommand {
@@ -138,6 +159,8 @@ interface Props {
 interface RuntimeEnemy {
   template: EnemyTemplate;
   rig: HeroCharacterRig;
+  brain: EnemyAiBrain;
+  alertBadge: THREE.Mesh;
   hp: number;
   alive: boolean;
   respawnTimer: number;
@@ -438,6 +461,13 @@ export default function CelestiaWorldCanvas({
     const cloudSystem = createLayeredCloudSystem(isSoftwareGpu);
     scene.add(cloudSystem.group);
     scene.add(createDistantHorizonIslands());
+    const meadowGrass = createInteractiveMeadowGrass(isSoftwareGpu, quality);
+    scene.add(meadowGrass.group);
+    const interactions = createWorldInteractionSystem();
+    scene.add(interactions.group);
+    let playerInSteam = false;
+    let playerInUpdraft = false;
+    let playerInWater = false;
 
     // Floating Islands + Architectural Cathedral + Arch Bridges + Rainbow + Balloons + Pegasus + Doves
     let grandHaloRing: THREE.Object3D | undefined;
@@ -566,8 +596,32 @@ export default function CelestiaWorldCanvas({
     let isGrounded = true;
     let wasGrounded = true;
     let isFlying = false;
+    let isClimbing = false;
+    let climbLedgeY = 0;
+    let climbWallYaw = 0;
+    let climbPhase = 0;
+    let slideTimer = 0;
+    let slideDirX = 0;
+    let slideDirZ = 0;
+    let landRecoverTimer = 0;
+    let vigor = 1.0;
+    let currentLocomotionMode: LocomotionMode = 'idle';
     let walkPhase = 0;
+    let prevWalkSin = 0;
+    let prevClimbSin = 0;
+    let audioEnvTimer = 0;
     let prevPlayerYaw = playerYaw;
+    const getPlayerSurface = (): 'marble' | 'grass' | 'water' => {
+      if (playerInWater) return 'water';
+      for (let i = 0; i < WORLD_ISLANDS.length; i++) {
+        const isl = WORLD_ISLANDS[i];
+        const d = Math.hypot(playerPos.x - isl.center.x, playerPos.z - isl.center.z);
+        if (d <= isl.radius) {
+          return d <= getPlazaRadius(isl) ? 'marble' : 'grass';
+        }
+      }
+      return 'marble';
+    };
     let blinkTimer = 2.6;
     const hairSpring = createSpringState(0.06);
     const capeSpring = createSpringState(0.14);
@@ -578,6 +632,9 @@ export default function CelestiaWorldCanvas({
     const headPitchSpring = createSpringState(0);
     const camFovSpring = createSpringState(56);
     const camLookYSpring = createSpringState(2.8);
+    const camLeadXSpring = createSpringState(0);
+    const camLeadYSpring = createSpringState(0);
+    const camLeadZSpring = createSpringState(0);
     let camShakeTimer = 0;
     playerRig.root.position.copy(playerPos);
     scene.add(playerRig.root);
@@ -611,8 +668,13 @@ export default function CelestiaWorldCanvas({
       beacon.position.set(def.position.x, def.position.y + 4.35, def.position.z);
       scene.add(beacon);
 
-      return { def, rig, beacon };
+      return { def, rig, beacon, anchorX: def.position.x, anchorZ: def.position.z, walkPhase: 0 };
     });
+
+    // Shared crimson alert diamond (!) geometry & material for enemies
+    const alertGeo = new THREE.OctahedronGeometry(0.28, 0);
+    alertGeo.scale(0.65, 1.55, 0.65);
+    const alertMat = new THREE.MeshBasicMaterial({ color: '#f43f5e' });
 
     // Pro-Grade Fallen Knights & 6-Winged Boss Noctis
     const runtimeEnemies: RuntimeEnemy[] = ENEMY_TEMPLATES.map((template, idx) => {
@@ -623,9 +685,17 @@ export default function CelestiaWorldCanvas({
       });
       rig.root.position.set(template.spawn.x, template.spawn.y, template.spawn.z);
       scene.add(rig.root);
+
+      const alertBadge = new THREE.Mesh(alertGeo, alertMat);
+      alertBadge.position.set(0, 2.85, 0);
+      alertBadge.visible = false;
+      rig.root.add(alertBadge);
+
       return {
         template,
         rig,
+        brain: createEnemyAiBrain(idx),
+        alertBadge,
         hp: template.maxHp,
         alive: true,
         respawnTimer: 0,
@@ -670,6 +740,7 @@ export default function CelestiaWorldCanvas({
       radius: number,
       baseDamage: number,
       knockback = 0,
+      elem: InteractionElement = 'physical',
     ) => {
       const mult = damageBuffTimer > 0 ? 1.42 : 1.0;
       const finalDamage = Math.round(baseDamage * mult);
@@ -680,6 +751,7 @@ export default function CelestiaWorldCanvas({
         if (dist <= radius) {
           enemy.hp = Math.max(0, enemy.hp - finalDamage);
           enemy.hitFlash = 0.22;
+          triggerEnemyStagger(enemy.brain, elem);
           hitAny = true;
           hitNonce += 1;
           combatHitCallbackRef.current({
@@ -729,6 +801,32 @@ export default function CelestiaWorldCanvas({
       const forward = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
       const origin = playerPos.clone().add(new THREE.Vector3(0, 1.45, 0));
       const colorHex = effect.color;
+
+      // Elemental Chemistry Engine reaction around cast origin & forward arc
+      const elem = classifyCastElement(effect);
+      const rx = interactions.applyElementAt(
+        playerPos.x + forward.x * 3.0,
+        playerPos.y,
+        playerPos.z + forward.z * 3.0,
+        Math.min(7.5, Math.max(4.5, effect.range * 0.45)),
+        elem,
+      );
+      if (rx.etherBonus > 0) skyRingCallbackRef.current(rx.etherBonus);
+      for (let ev = 0; ev < rx.events.length; ev++) {
+        const kind = rx.events[ev];
+        if (kind === 'ignite') celestialAudio.playBrazierIgnite();
+        else if (kind === 'updraft') celestialAudio.playUpdraftWhoosh();
+        else if (kind === 'steam') celestialAudio.playSteamQuench();
+        else if (kind === 'tree') celestialAudio.playTreeRustle();
+      }
+      if (rx.staggerOrigin) {
+        damageEnemiesInRadius(
+          new THREE.Vector3(rx.staggerOrigin.x, playerPos.y, rx.staggerOrigin.z),
+          rx.staggerOrigin.radius,
+          18,
+          1.2,
+        );
+      }
 
       switch (effect.effectType) {
         case 'projectile': {
@@ -1039,7 +1137,13 @@ export default function CelestiaWorldCanvas({
     const triggerDash = () => {
       const forward = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
       playerVel.addScaledVector(forward, 21);
-      celestialAudio.playWingFlap();
+      const rx = interactions.applyElementAt(playerPos.x, playerPos.y, playerPos.z, 5.2, 'wind');
+      if (rx.etherBonus > 0) skyRingCallbackRef.current(rx.etherBonus);
+      for (let ev = 0; ev < rx.events.length; ev++) {
+        if (rx.events[ev] === 'updraft') celestialAudio.playUpdraftWhoosh();
+        else if (rx.events[ev] === 'tree') celestialAudio.playTreeRustle();
+      }
+      celestialAudio.playWingFlap(1.1);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1140,7 +1244,6 @@ export default function CelestiaWorldCanvas({
     const camRight = new THREE.Vector3();
     const moveDir = new THREE.Vector3();
     const skyRingFwd = new THREE.Vector3();
-    const enemyToPlayer = new THREE.Vector3();
     const desiredCamPos = new THREE.Vector3();
     let cachedHarmonizedRef: readonly string[] | null = null;
     let cachedHarmonizedSet = new Set<string>();
@@ -1235,8 +1338,10 @@ export default function CelestiaWorldCanvas({
       sunLight.color.lerp(targetSunColor, dt * 2.5);
       sunLight.intensity = THREE.MathUtils.lerp(sunLight.intensity, moodPreset.sunIntensity, dt * 2.5);
 
-      // Scroll procedural waterfall UV smoothly
+      // Scroll procedural waterfall & Sacred Spring ripple UVs smoothly
       textures.waterfall.offset.y -= dt * 0.65;
+      textures.waterNormal.offset.x += dt * 0.045;
+      textures.waterNormal.offset.y -= dt * 0.065;
 
       // Pending Cast & Warp
       const cmd = pendingCastRef.current;
@@ -1282,7 +1387,19 @@ export default function CelestiaWorldCanvas({
         leg.rotation.x = Math.sin(elapsed * 6.5 + i * 1.4) * 0.45;
       });
 
-      WORLD_WIND_UNIFORM.value = elapsed;
+      const envState = interactions.update(elapsed, dt, playerPos.x, playerPos.y, playerPos.z, Math.hypot(playerVel.x, playerVel.z));
+      playerInUpdraft = envState.inUpdraft;
+      playerInSteam = envState.inSteam;
+      playerInWater = envState.inWater;
+      void playerInWater;
+      meadowGrass.update(
+        elapsed,
+        playerPos,
+        interactions.gust.x,
+        interactions.gust.y,
+        interactions.gust.z,
+        interactions.gust.strength,
+      );
 
       // Boids-like Thermal Soaring Doves (elliptical paths + banking + flap/glide cycles)
       for (let i = 0; i < doves.length; i++) {
@@ -1316,45 +1433,100 @@ export default function CelestiaWorldCanvas({
 
       motes.rotation.y += dt * 0.015;
 
-      // Animate Named Angel NPCs (Wing breathing, hair/cape wind sway, blinking, gaze tracking)
+      // Animate Named Angel NPCs with Situational AI (stroll / idle_ponder / greet_player / sky_watch / combat_ward)
       for (let idx = 0; idx < npcEntries.length; idx++) {
         const entry = npcEntries[idx];
         const phase = idx * 1.3;
+        const nx = entry.rig.root.position.x;
+        const nz = entry.rig.root.position.z;
+        let nearestEDist = 999;
+        let nearestEX = 0;
+        let nearestEZ = 0;
+        for (let ei = 0; ei < runtimeEnemies.length; ei++) {
+          const en = runtimeEnemies[ei];
+          if (!en.alive) continue;
+          const ed = Math.hypot(en.rig.root.position.x - nx, en.rig.root.position.z - nz);
+          if (ed < nearestEDist) {
+            nearestEDist = ed;
+            nearestEX = en.rig.root.position.x;
+            nearestEZ = en.rig.root.position.z;
+          }
+        }
+        const ai = evaluateNpcAi({
+          anchorX: entry.anchorX,
+          anchorZ: entry.anchorZ,
+          npcX: nx,
+          npcY: entry.rig.root.position.y,
+          npcZ: nz,
+          npcYaw: entry.rig.root.rotation.y,
+          playerX: playerPos.x,
+          playerY: playerPos.y,
+          playerZ: playerPos.z,
+          nearestEnemyDist: nearestEDist,
+          nearestEnemyX: nearestEX,
+          nearestEnemyZ: nearestEZ,
+          elapsed,
+          phase,
+          dt,
+        });
+
+        if (ai.walkSpeed > 0.1) {
+          const candX = nx + ai.moveX;
+          const candZ = nz + ai.moveZ;
+          const g = getSurfaceHeightAt(candX, candZ);
+          if (g !== null) {
+            entry.rig.root.position.x = candX;
+            entry.rig.root.position.z = candZ;
+            entry.rig.root.position.y = g;
+          }
+          entry.walkPhase += dt * 4.4;
+          const s = Math.sin(entry.walkPhase) * 0.42;
+          entry.rig.leftLeg.rotation.x = THREE.MathUtils.lerp(entry.rig.leftLeg.rotation.x, s, dt * 10);
+          entry.rig.rightLeg.rotation.x = THREE.MathUtils.lerp(entry.rig.rightLeg.rotation.x, -s, dt * 10);
+          entry.rig.leftShin.rotation.x = Math.max(0.06, Math.cos(entry.walkPhase) * 0.35 + 0.2);
+          entry.rig.rightShin.rotation.x = Math.max(0.06, -Math.cos(entry.walkPhase) * 0.35 + 0.2);
+          entry.rig.leftArm.rotation.x = THREE.MathUtils.lerp(entry.rig.leftArm.rotation.x, -s * 0.65, dt * 10);
+          entry.rig.rightArm.rotation.x = THREE.MathUtils.lerp(entry.rig.rightArm.rotation.x, s * 0.65, dt * 10);
+        } else {
+          entry.rig.leftLeg.rotation.x = THREE.MathUtils.lerp(entry.rig.leftLeg.rotation.x, 0, dt * 8);
+          entry.rig.rightLeg.rotation.x = THREE.MathUtils.lerp(entry.rig.rightLeg.rotation.x, 0, dt * 8);
+          entry.rig.leftShin.rotation.x = THREE.MathUtils.lerp(entry.rig.leftShin.rotation.x, 0.06, dt * 8);
+          entry.rig.rightShin.rotation.x = THREE.MathUtils.lerp(entry.rig.rightShin.rotation.x, 0.06, dt * 8);
+          entry.rig.leftArm.rotation.x = THREE.MathUtils.lerp(entry.rig.leftArm.rotation.x, ai.leftShoulderX, dt * 8);
+          entry.rig.rightArm.rotation.x = THREE.MathUtils.lerp(entry.rig.rightArm.rotation.x, ai.rightShoulderX, dt * 8);
+        }
+        entry.rig.rightForearm.rotation.x = THREE.MathUtils.lerp(entry.rig.rightForearm.rotation.x, ai.rightElbowX, dt * 10);
+
+        // Smooth facing turn
+        let yawDiff = ai.targetYaw - entry.rig.root.rotation.y;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        entry.rig.root.rotation.y += yawDiff * Math.min(1, dt * 5.0);
+
         const flap = Math.sin(elapsed * 2.2 + phase) * 0.14;
         entry.rig.bodyGroup.position.y = Math.sin(elapsed * 2.0 + phase) * 0.016;
-        entry.rig.leftWing.rotation.y = 0.35 + flap;
-        entry.rig.rightWing.rotation.y = -0.35 - flap;
+        entry.rig.leftWing.rotation.y = ai.wingFlare + flap;
+        entry.rig.rightWing.rotation.y = -ai.wingFlare - flap;
+        entry.rig.leftOuterWing.rotation.z = 0.42;
+        entry.rig.rightOuterWing.rotation.z = -0.42;
+        entry.rig.leftOuterWing.rotation.y = -0.18;
+        entry.rig.rightOuterWing.rotation.y = 0.18;
         if (entry.rig.lowerLeftWing && entry.rig.lowerRightWing) {
-          entry.rig.lowerLeftWing.rotation.y = 0.42 + flap * 0.8;
-          entry.rig.lowerRightWing.rotation.y = -0.42 - flap * 0.8;
+          entry.rig.lowerLeftWing.rotation.y = ai.wingFlare + 0.08 + flap * 0.8;
+          entry.rig.lowerRightWing.rotation.y = -(ai.wingFlare + 0.08) - flap * 0.8;
         }
         entry.rig.halo.rotation.y += dt * 0.65;
         entry.rig.halo.position.y = 2.26 + Math.sin(elapsed * 2.6 + phase) * 0.04;
         const npcWind = Math.sin(elapsed * 1.7 + phase) * 0.07 + Math.sin(elapsed * 3.4) * 0.025;
         entry.rig.hairBack.rotation.x = 0.06 + npcWind;
         entry.rig.capePivot.rotation.x = 0.12 + npcWind * 0.9;
-        if (entry.rig.orbitProp) {
-          entry.rig.orbitProp.rotation.y += dt * 0.9;
-        }
-        // Staggered natural blinking
+        if (entry.rig.orbitProp) entry.rig.orbitProp.rotation.y += dt * 0.9;
+
         const blinkCycle = (elapsed + idx * 1.1) % 3.8;
         entry.rig.setBlinking(blinkCycle > 3.66);
-        // Subtle gaze tracking toward nearby player
-        const dx = playerPos.x - entry.rig.root.position.x;
-        const dz = playerPos.z - entry.rig.root.position.z;
-        const distSq = dx * dx + dz * dz;
-        let targetHeadYaw = Math.sin(elapsed * 0.7 + phase) * 0.08;
-        if (distSq < 120) {
-          let relYaw = Math.atan2(dx, dz) - entry.rig.root.rotation.y;
-          while (relYaw > Math.PI) relYaw -= Math.PI * 2;
-          while (relYaw < -Math.PI) relYaw += Math.PI * 2;
-          targetHeadYaw = Math.max(-0.55, Math.min(0.55, relYaw));
-        }
-        entry.rig.headGroup.rotation.y = THREE.MathUtils.lerp(
-          entry.rig.headGroup.rotation.y,
-          targetHeadYaw,
-          dt * 4.5,
-        );
+        entry.rig.setExpression(ai.expression);
+        entry.rig.headGroup.rotation.x = THREE.MathUtils.lerp(entry.rig.headGroup.rotation.x, ai.headPitch, dt * 4.5);
+        entry.beacon.position.set(entry.rig.root.position.x, entry.rig.root.position.y + 4.35, entry.rig.root.position.z);
         entry.beacon.visible = entry.def.chapterTrigger === storyChapterRef.current;
       }
 
@@ -1455,40 +1627,112 @@ export default function CelestiaWorldCanvas({
           .addScaledVector(camRight, inputX);
 
         const moveSpeed = (isFlying ? 19.5 : 13.0) * (speedBuffTimer > 0 ? 1.5 : 1.0);
-        if (moveDir.lengthSq() > 0.002) {
-          moveDir.normalize();
-          const accelRate = Math.min(1, dt * (isFlying ? 9 : 13));
-          playerVel.x = THREE.MathUtils.lerp(playerVel.x, moveDir.x * moveSpeed, accelRate);
-          playerVel.z = THREE.MathUtils.lerp(playerVel.z, moveDir.z * moveSpeed, accelRate);
-          const targetYaw = Math.atan2(moveDir.x, moveDir.z);
-          let diff = targetYaw - playerYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          playerYaw += diff * Math.min(1, dt * 15);
-        } else {
-          const stopRate = Math.min(1, dt * (isFlying ? 5 : 10));
-          playerVel.x = THREE.MathUtils.lerp(playerVel.x, 0, stopRate);
-          playerVel.z = THREE.MathUtils.lerp(playerVel.z, 0, stopRate);
+        const curGroundSpeed = Math.hypot(playerVel.x, playerVel.z);
+
+        // Trigger sprint Celestial Slide on descendHeld (C / Ctrl / L1) when moving swiftly on ground
+        if (descendHeld && isGrounded && slideTimer <= 0 && curGroundSpeed > 5.5 && vigor > 0.14) {
+          slideTimer = 0.65;
+          slideDirX = moveDir.lengthSq() > 0.01 ? moveDir.x : Math.sin(playerYaw);
+          slideDirZ = moveDir.lengthSq() > 0.01 ? moveDir.z : Math.cos(playerYaw);
+          const sLen = Math.hypot(slideDirX, slideDirZ) || 1;
+          slideDirX /= sLen;
+          slideDirZ /= sLen;
+          vigor = Math.max(0, vigor - 0.14);
+          celestialAudio.playSlide(getPlayerSurface());
         }
 
-        if (jumpHeld) {
-          if (isGrounded) {
-            playerVel.y = 11.8;
+        // Check wall climbing latch when pushing into a raised island cliff/plinth
+        if (!isClimbing && !jumpHeld && slideTimer <= 0 && moveDir.lengthSq() > 0.05 && vigor > 0.08) {
+          const climbCheck = detectClimbableWall(
+            playerPos.x,
+            playerPos.y,
+            playerPos.z,
+            moveDir.x,
+            moveDir.z,
+            getSurfaceHeightAt,
+          );
+          if (climbCheck.canClimb && playerPos.y < climbCheck.ledgeTopY - 0.45) {
+            isClimbing = true;
+            isFlying = false;
             isGrounded = false;
-            isFlying = true;
-            celestialAudio.playWingFlap();
-          } else {
-            isFlying = true;
-            playerVel.y = Math.min(13.0, playerVel.y + 26 * dt);
+            climbLedgeY = climbCheck.ledgeTopY;
+            climbWallYaw = climbCheck.wallYaw;
           }
-        } else if (descendHeld && !isGrounded) {
-          playerVel.y = Math.max(-16, playerVel.y - 24 * dt);
-        } else {
-          const gravity = isFlying && len > 0.2 ? -6.0 : -20.5;
-          playerVel.y = Math.max(isFlying ? -4.5 : -24, playerVel.y + gravity * dt);
         }
 
-        playerPos.addScaledVector(playerVel, dt);
+        if (isClimbing) {
+          if (jumpHeld) {
+            // Wall-kick jump into soaring flight
+            isClimbing = false;
+            isFlying = true;
+            playerVel.y = 12.2;
+            playerVel.x = -Math.sin(climbWallYaw) * 6;
+            playerVel.z = -Math.cos(climbWallYaw) * 6;
+            celestialAudio.playWingFlap();
+          } else if (descendHeld) {
+            isClimbing = false;
+          } else {
+            const climbStep = stepClimbMovement(playerPos.y, climbLedgeY, Math.max(0, len), vigor, dt);
+            playerPos.y = climbStep.nextY;
+            vigor = climbStep.nextVigor;
+            climbPhase += climbStep.climbPhaseDelta;
+            playerYaw = climbWallYaw;
+            playerVel.set(0, 0, 0);
+            if (climbStep.vaulted) {
+              isClimbing = false;
+              isGrounded = true;
+              playerPos.x += Math.sin(climbWallYaw) * 1.15;
+              playerPos.z += Math.cos(climbWallYaw) * 1.15;
+            } else if (climbStep.exhausted) {
+              isClimbing = false;
+            }
+          }
+        } else if (slideTimer > 0) {
+          const slide = stepSlideMovement(slideTimer, curGroundSpeed, dt);
+          slideTimer = slide.remainingTimer;
+          playerVel.x = slideDirX * slide.speed;
+          playerVel.z = slideDirZ * slide.speed;
+          playerYaw = Math.atan2(slideDirX, slideDirZ);
+          playerPos.addScaledVector(playerVel, dt);
+        } else {
+          if (moveDir.lengthSq() > 0.002) {
+            moveDir.normalize();
+            const accelRate = Math.min(1, dt * (isFlying ? 9 : 13));
+            playerVel.x = THREE.MathUtils.lerp(playerVel.x, moveDir.x * moveSpeed, accelRate);
+            playerVel.z = THREE.MathUtils.lerp(playerVel.z, moveDir.z * moveSpeed, accelRate);
+            const targetYaw = Math.atan2(moveDir.x, moveDir.z);
+            let diff = targetYaw - playerYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            playerYaw += diff * Math.min(1, dt * 15);
+          } else {
+            const stopRate = Math.min(1, dt * (isFlying ? 5 : 10));
+            playerVel.x = THREE.MathUtils.lerp(playerVel.x, 0, stopRate);
+            playerVel.z = THREE.MathUtils.lerp(playerVel.z, 0, stopRate);
+          }
+
+          if (jumpHeld) {
+            if (isGrounded) {
+              playerVel.y = 11.8;
+              isGrounded = false;
+              isFlying = true;
+              celestialAudio.playWingFlap();
+            } else {
+              isFlying = true;
+              const lift = vigor > 0.02 ? 26 : 12;
+              playerVel.y = Math.min(13.0, playerVel.y + lift * dt);
+              vigor = Math.max(0, vigor - 0.09 * dt);
+            }
+          } else if (descendHeld && !isGrounded) {
+            playerVel.y = Math.max(-16, playerVel.y - 24 * dt);
+          } else {
+            const gravity = isFlying && len > 0.2 ? -6.0 : -20.5;
+            playerVel.y = Math.max(isFlying ? -4.5 : -24, playerVel.y + gravity * dt);
+          }
+
+          playerPos.addScaledVector(playerVel, dt);
+        }
+
         const distFromOrigin = Math.hypot(playerPos.x, playerPos.z);
         if (distFromOrigin > 135) {
           const factor = 135 / distFromOrigin;
@@ -1497,22 +1741,39 @@ export default function CelestiaWorldCanvas({
         }
         playerPos.y = Math.min(62, playerPos.y);
 
-        const groundY = getSurfaceHeightAt(playerPos.x, playerPos.z);
-        if (groundY !== null && playerPos.y <= groundY + 0.15 && playerVel.y <= 0.5) {
-          if (playerPos.y >= groundY - 2.6) {
-            playerPos.y = groundY;
-            playerVel.y = 0;
-            isGrounded = true;
-            isFlying = false;
+        if (!isClimbing) {
+          const groundY = getSurfaceHeightAt(playerPos.x, playerPos.z);
+          if (groundY !== null && playerPos.y <= groundY + 0.15 && playerVel.y <= 0.5) {
+            if (playerPos.y >= groundY - 2.6) {
+              playerPos.y = groundY;
+              playerVel.y = 0;
+              isGrounded = true;
+              isFlying = false;
+            }
+          } else {
+            isGrounded = false;
           }
-        } else {
+        }
+
+        if (playerInUpdraft) {
+          playerVel.y = Math.max(playerVel.y, 14.5);
           isGrounded = false;
+          isFlying = true;
+          vigor = Math.min(1, vigor + 0.38 * dt);
+        }
+
+        if (isGrounded && slideTimer <= 0) {
+          vigor = Math.min(1, vigor + 0.45 * dt);
+        } else if (isFlying && !jumpHeld) {
+          vigor = Math.min(1, vigor + 0.08 * dt);
         }
 
         if (playerPos.y < -18) {
           playerPos.y = -18;
           playerVel.y = 22;
           isFlying = true;
+          isClimbing = false;
+          vigor = Math.max(vigor, 0.5);
           celestialAudio.playWingFlap();
         }
 
@@ -1591,13 +1852,83 @@ export default function CelestiaWorldCanvas({
           }
         }
 
-        // Full Articulated Protagonist Animation (Blended Locomotion, Landing Squash, Foot IK, Spring Hair/Cape/Wings, Blink & Gaze)
+        // Full Articulated Multi-Joint Protagonist Animation (Knees, Elbows, 2-Segment Folding Wings, Expressions, Climb/Slide)
         if (!wasGrounded && isGrounded) {
           landingSquashSpring.velocity = -2.4;
+          landRecoverTimer = 0.18;
           camShakeTimer = 0.16;
-          celestialAudio.playWingFlap();
+          celestialAudio.playLanding(getPlayerSurface(), Math.abs(playerVel.y) + 8);
         }
         wasGrounded = isGrounded;
+        landRecoverTimer = Math.max(0, landRecoverTimer - dt);
+
+        if (isClimbing) currentLocomotionMode = 'climb';
+        else if (slideTimer > 0) currentLocomotionMode = 'slide';
+        else if (isFlying) currentLocomotionMode = 'fly';
+        else if (!isGrounded) currentLocomotionMode = 'jump';
+        else if (landRecoverTimer > 0) currentLocomotionMode = 'land';
+        else if (horizSpeed > 6.5) currentLocomotionMode = 'run';
+        else if (horizSpeed > 0.6) currentLocomotionMode = 'walk';
+        else currentLocomotionMode = 'idle';
+
+        if (!isFlying && !isClimbing && slideTimer <= 0 && horizSpeed > 0.6) {
+          const runBlend = Math.min(1, Math.max(0, (horizSpeed - 6) / 9));
+          walkPhase += dt * horizSpeed * (0.9 + runBlend * 0.12);
+          const curSin = Math.sin(walkPhase);
+          if ((prevWalkSin <= 0 && curSin > 0) || (prevWalkSin >= 0 && curSin < 0)) {
+            celestialAudio.playFootstep(getPlayerSurface(), horizSpeed > 6.5);
+          }
+          prevWalkSin = curSin;
+        }
+        if (isClimbing) {
+          const curCSin = Math.sin(climbPhase);
+          if ((prevClimbSin <= 0 && curCSin > 0) || (prevClimbSin >= 0 && curCSin < 0)) {
+            celestialAudio.playClimbStep();
+          }
+          prevClimbSin = curCSin;
+        }
+
+        // Throttled 15Hz zero-GC spatial environment audio bus update
+        audioEnvTimer -= dt;
+        if (audioEnvTimer <= 0) {
+          audioEnvTimer = 0.07;
+          let nearestWaterDist = 999;
+          for (let wi = 0; wi < WORLD_WATER_POOLS.length; wi++) {
+            const p = WORLD_WATER_POOLS[wi];
+            const wd = Math.hypot(playerPos.x - p.centerX, playerPos.z - p.centerZ) - p.radius;
+            if (wd < nearestWaterDist) nearestWaterDist = Math.max(0, wd);
+          }
+          let inCombat = false;
+          for (let ei = 0; ei < runtimeEnemies.length; ei++) {
+            const e = runtimeEnemies[ei];
+            if (e.alive && e.brain.state !== 'patrol') {
+              inCombat = true;
+              break;
+            }
+          }
+          celestialAudio.updateEnvironmentAudio({
+            speed: Math.hypot(playerVel.x, playerVel.z),
+            altitude: playerPos.y,
+            isFlying,
+            nearestWaterDist,
+            biome: nearestTheme,
+            skyMood: skyMoodRef.current,
+            inCombat,
+          });
+        }
+
+        const speedRatio = Math.min(1, horizSpeed / 14);
+        const slideProgress = slideTimer > 0 ? 1 - slideTimer / 0.65 : 0;
+        const pose = computeArticulatedLimbPose(
+          currentLocomotionMode,
+          elapsed,
+          walkPhase,
+          speedRatio,
+          playerVel.y,
+          climbPhase,
+          slideProgress,
+          jumpHeld,
+        );
 
         let yawDelta = playerYaw - prevPlayerYaw;
         while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
@@ -1607,7 +1938,7 @@ export default function CelestiaWorldCanvas({
         const squashY = stepSpring(landingSquashSpring, 0, 140, 12, dt);
         const turnRoll = stepSpring(
           turnRollSpring,
-          Math.max(-0.34, Math.min(0.34, -yawDelta * (isFlying ? 4.5 : 1.6))),
+          isClimbing ? 0 : Math.max(-0.34, Math.min(0.34, -yawDelta * (isFlying ? 4.5 : 1.6))),
           85,
           11,
           dt,
@@ -1620,47 +1951,23 @@ export default function CelestiaWorldCanvas({
         playerRig.shieldBubble.visible = shieldTimer > 0;
         if (shieldTimer > 0) playerRig.shieldBubble.rotation.y += dt * 1.4;
 
-        let targetLeftLegX = 0;
-        let targetRightLegX = 0;
-        let targetLeftArmX = 0;
-        let targetRightArmX = 0;
-        let targetBodyPitch = 0;
-        let targetBodyBob = Math.sin(elapsed * 2.1) * 0.016; // natural breathing
-
-        if (!isFlying && horizSpeed > 0.6) {
-          const runBlend = Math.min(1, Math.max(0, (horizSpeed - 6) / 9));
-          walkPhase += dt * horizSpeed * (0.9 + runBlend * 0.12);
-          const amp = 0.45 + runBlend * 0.28;
-          const stride = Math.sin(walkPhase) * amp;
-          targetLeftLegX = stride;
-          targetRightLegX = -stride;
-          targetLeftArmX = -stride * (0.65 + runBlend * 0.2);
-          targetRightArmX = stride * (0.65 + runBlend * 0.2);
-          targetBodyPitch = 0.04 + runBlend * 0.12;
-          targetBodyBob = Math.abs(Math.cos(walkPhase)) * (0.03 + runBlend * 0.035);
-        } else if (isFlying) {
-          const ascent = Math.max(-0.2, Math.min(0.25, playerVel.y * 0.018));
-          targetLeftLegX = 0.34 - ascent * 0.4;
-          targetRightLegX = 0.18 - ascent * 0.4;
-          targetLeftArmX = -0.26 - ascent * 0.3;
-          targetRightArmX = -0.26 - ascent * 0.3;
-          targetBodyPitch = Math.min(0.38, horizSpeed * 0.016) - ascent * 0.5;
-          targetBodyBob = Math.sin(elapsed * 5.2) * 0.03;
-        }
-
-        const blendRate = Math.min(1, dt * 11);
-        playerRig.leftLeg.rotation.x = THREE.MathUtils.lerp(playerRig.leftLeg.rotation.x, targetLeftLegX, blendRate);
-        playerRig.rightLeg.rotation.x = THREE.MathUtils.lerp(playerRig.rightLeg.rotation.x, targetRightLegX, blendRate);
-        playerRig.leftArm.rotation.x = THREE.MathUtils.lerp(playerRig.leftArm.rotation.x, targetLeftArmX, blendRate);
-        playerRig.rightArm.rotation.x = THREE.MathUtils.lerp(playerRig.rightArm.rotation.x, targetRightArmX, blendRate);
-        playerRig.bodyGroup.rotation.x = THREE.MathUtils.lerp(playerRig.bodyGroup.rotation.x, targetBodyPitch, blendRate);
+        const blendRate = Math.min(1, dt * 12);
+        playerRig.leftLeg.rotation.x = THREE.MathUtils.lerp(playerRig.leftLeg.rotation.x, pose.leftHipX, blendRate);
+        playerRig.rightLeg.rotation.x = THREE.MathUtils.lerp(playerRig.rightLeg.rotation.x, pose.rightHipX, blendRate);
+        playerRig.leftShin.rotation.x = THREE.MathUtils.lerp(playerRig.leftShin.rotation.x, pose.leftKneeX + Math.max(0, -squashY * 0.8), blendRate);
+        playerRig.rightShin.rotation.x = THREE.MathUtils.lerp(playerRig.rightShin.rotation.x, pose.rightKneeX + Math.max(0, -squashY * 0.8), blendRate);
+        playerRig.leftArm.rotation.x = THREE.MathUtils.lerp(playerRig.leftArm.rotation.x, pose.leftShoulderX, blendRate);
+        playerRig.rightArm.rotation.x = THREE.MathUtils.lerp(playerRig.rightArm.rotation.x, pose.rightShoulderX, blendRate);
+        playerRig.leftForearm.rotation.x = THREE.MathUtils.lerp(playerRig.leftForearm.rotation.x, pose.leftElbowX, blendRate);
+        playerRig.rightForearm.rotation.x = THREE.MathUtils.lerp(playerRig.rightForearm.rotation.x, pose.rightElbowX, blendRate);
+        playerRig.bodyGroup.rotation.x = THREE.MathUtils.lerp(playerRig.bodyGroup.rotation.x, pose.bodyPitch, blendRate);
         playerRig.bodyGroup.rotation.z = turnRoll;
 
-        // Per-Foot Ground IK when grounded
+        // Per-Foot Ground IK when grounded & not sliding
         let ikPelvis = 0;
         let ikLeftLeg = 0;
         let ikRightLeg = 0;
-        if (isGrounded && horizSpeed < 12) {
+        if (isGrounded && slideTimer <= 0 && horizSpeed < 12) {
           const sideX = Math.cos(playerYaw) * 0.14;
           const sideZ = -Math.sin(playerYaw) * 0.14;
           const centerG = getSurfaceHeightAt(playerPos.x, playerPos.z);
@@ -1673,13 +1980,13 @@ export default function CelestiaWorldCanvas({
         }
         playerRig.bodyGroup.position.y = THREE.MathUtils.lerp(
           playerRig.bodyGroup.position.y,
-          targetBodyBob + squashY * 0.14 + ikPelvis,
+          pose.bodyBob + squashY * 0.14 + ikPelvis,
           Math.min(1, dt * 14),
         );
-        playerRig.leftLeg.position.y = THREE.MathUtils.lerp(playerRig.leftLeg.position.y, 0.9 + ikLeftLeg, dt * 14);
-        playerRig.rightLeg.position.y = THREE.MathUtils.lerp(playerRig.rightLeg.position.y, 0.9 + ikRightLeg, dt * 14);
+        playerRig.leftLeg.position.y = THREE.MathUtils.lerp(playerRig.leftLeg.position.y, 0.94 + ikLeftLeg, dt * 14);
+        playerRig.rightLeg.position.y = THREE.MathUtils.lerp(playerRig.rightLeg.position.y, 0.94 + ikRightLeg, dt * 14);
 
-        // Spring-Physics Hair, Cape & Wings with Celestial Wind
+        // Spring-Physics Hair, Cape & 2-Segment Folding Avian Wings
         const windGust = Math.sin(elapsed * 1.45) * 0.055 + Math.sin(elapsed * 3.3) * 0.025;
         const speedLift = Math.min(0.68, horizSpeed * 0.028) + Math.max(-0.12, Math.min(0.24, -playerVel.y * 0.015));
         const capeAngle = stepSpring(capeSpring, 0.14 + speedLift + windGust, 75, 8.5, dt);
@@ -1689,25 +1996,29 @@ export default function CelestiaWorldCanvas({
         playerRig.hairBack.rotation.x = hairAngle;
         playerRig.hairBack.rotation.z = turnRoll * 0.5;
 
-        const wingFlap = isFlying
-          ? Math.sin(elapsed * (jumpHeld ? 11.5 : 5.2)) * (jumpHeld ? 0.58 : 0.24)
-          : Math.sin(elapsed * 2.4) * 0.07;
-        const wingOpen = stepSpring(wingOpenSpring, isFlying ? 0.12 : 0.48 - squashY * 0.25, 80, 10, dt);
-        playerRig.leftWing.rotation.y = wingOpen + wingFlap;
-        playerRig.rightWing.rotation.y = -wingOpen - wingFlap;
-        playerRig.leftWing.rotation.z = (isFlying ? 0.16 + wingFlap * 0.45 : -0.06) + turnRoll * 0.3;
-        playerRig.rightWing.rotation.z = (isFlying ? -0.16 - wingFlap * 0.45 : 0.06) + turnRoll * 0.3;
+        const wingOpen = stepSpring(wingOpenSpring, pose.innerWingOpen - squashY * 0.22, 80, 10, dt);
+        playerRig.leftWing.rotation.y = wingOpen + pose.innerWingFlap;
+        playerRig.rightWing.rotation.y = -wingOpen - pose.innerWingFlap;
+        playerRig.leftWing.rotation.z = (isFlying ? 0.16 + pose.innerWingFlap * 0.45 : -0.05) + turnRoll * 0.3;
+        playerRig.rightWing.rotation.z = (isFlying ? -0.16 - pose.innerWingFlap * 0.45 : 0.05) + turnRoll * 0.3;
 
-        // Natural Blinking & Gaze Tracking (toward nearest NPC or turn direction)
+        // Outer wrist pinion fold + aerodynamic flap whip lag
+        const outerTotal = pose.outerWingFold + pose.outerWingWhip;
+        playerRig.leftOuterWing.rotation.z = THREE.MathUtils.lerp(playerRig.leftOuterWing.rotation.z, -outerTotal, blendRate);
+        playerRig.rightOuterWing.rotation.z = THREE.MathUtils.lerp(playerRig.rightOuterWing.rotation.z, outerTotal, blendRate);
+        playerRig.leftOuterWing.rotation.y = THREE.MathUtils.lerp(playerRig.leftOuterWing.rotation.y, -Math.max(0, -pose.outerWingFold) * 0.36, blendRate);
+        playerRig.rightOuterWing.rotation.y = THREE.MathUtils.lerp(playerRig.rightOuterWing.rotation.y, Math.max(0, -pose.outerWingFold) * 0.36, blendRate);
+
+        // Situational Facial Expression, Blinking & Gaze Tracking
         blinkTimer -= dt;
         if (blinkTimer <= -0.13) {
           blinkTimer = 3.1 + Math.random() * 1.4;
         }
         playerRig.setBlinking(blinkTimer < 0);
 
-        let targetGazeYaw = Math.max(-0.4, Math.min(0.4, yawDelta * 3.5));
-        let targetGazePitch = isFlying ? -0.12 : Math.sin(elapsed * 1.3) * 0.03;
         let closestNpcDistSq = 81; // 9m
+        let targetGazeYaw = Math.max(-0.4, Math.min(0.4, yawDelta * 3.5));
+        let targetGazePitch = isFlying ? -0.12 : isClimbing ? -0.35 : Math.sin(elapsed * 1.3) * 0.03;
         for (const entry of npcEntries) {
           const dx = entry.rig.root.position.x - playerPos.x;
           const dz = entry.rig.root.position.z - playerPos.z;
@@ -1723,6 +2034,13 @@ export default function CelestiaWorldCanvas({
             }
           }
         }
+        playerRig.setExpression(
+          isClimbing || slideTimer > 0 || speedBuffTimer > 0
+            ? 'focused'
+            : closestNpcDistSq < 36
+              ? 'joyful'
+              : 'serene',
+        );
         playerRig.headGroup.rotation.y = stepSpring(headYawSpring, targetGazeYaw, 70, 10, dt);
         playerRig.headGroup.rotation.x = stepSpring(headPitchSpring, targetGazePitch, 70, 10, dt);
 
@@ -1788,85 +2106,94 @@ export default function CelestiaWorldCanvas({
             lockedEnemy = enemy;
           }
 
-          const aggroRange = enemy.template.isBoss ? 25 : 16;
-          if (distToPlayer < aggroRange) {
-            enemyToPlayer.copy(playerPos).sub(pos);
-            enemyToPlayer.y = 0;
-            if (enemyToPlayer.length() > 3.0) {
-              enemyToPlayer.normalize();
-              pos.addScaledVector(enemyToPlayer, enemy.template.speed * dt * enemyTimeScale);
-              enemy.rig.root.rotation.y = Math.atan2(enemyToPlayer.x, enemyToPlayer.z);
-            }
-            const surf = getSurfaceHeightAt(pos.x, pos.z);
-            if (surf !== null) pos.y = surf + 0.25;
+          const stepAi = stepEnemyAi(enemy.brain, {
+            posX: pos.x,
+            posZ: pos.z,
+            spawnX: enemy.template.spawn.x,
+            spawnZ: enemy.template.spawn.z,
+            patrolRadius: enemy.template.patrolRadius,
+            patrolPhase: enemy.patrolPhase,
+            playerX: playerPos.x,
+            playerZ: playerPos.z,
+            baseSpeed: enemy.template.speed,
+            baseAggroRange: enemy.template.isBoss ? 25 : 16,
+            playerInSteam,
+            dt: dt * enemyTimeScale,
+          });
 
-            if (enemy.template.isBoss) {
-              const phase = getBossPhase(enemy.hp, enemy.template.maxHp);
-              enemy.telegraphCooldown -= dt * enemyTimeScale;
-              if (enemy.telegraphCooldown <= 0) {
-                enemy.telegraphCooldown = phase.attackIntervalSec + 1.4;
-                const snapCenter = playerPos.clone();
-                const r = phase.telegraphRadius;
-                const dmgAmt = Math.round(enemy.template.attackDamage * phase.damageMultiplier);
-                const telegraph = new THREE.Mesh(
-                  new THREE.RingGeometry(0.4, r, 32),
-                  new THREE.MeshBasicMaterial({
-                    color: '#f43f5e',
-                    transparent: true,
-                    opacity: 0.42,
-                    side: THREE.DoubleSide,
-                  }),
-                );
-                telegraph.rotation.x = -Math.PI / 2;
-                telegraph.position.set(snapCenter.x, snapCenter.y + 0.25, snapCenter.z);
-                let detonated = false;
-                spawnVfx(telegraph, 1.2, (_dt, p) => {
-                  (telegraph.material as THREE.MeshBasicMaterial).opacity = 0.25 + p * 0.55;
-                  if (p >= 0.92 && !detonated) {
-                    detonated = true;
-                    const horizDist = Math.hypot(
-                      playerPos.x - snapCenter.x,
-                      playerPos.z - snapCenter.z,
-                    );
-                    if (horizDist <= r && Math.abs(playerPos.y - snapCenter.y) < 3.6) {
-                      const finalDmg = shieldTimer > 0 ? Math.max(3, Math.round(dmgAmt * 0.35)) : dmgAmt;
-                      playerDamageCallbackRef.current(finalDmg);
-                      celestialAudio.playHit();
-                    }
-                  }
-                });
-              }
-            }
-
-            enemy.attackCooldown -= dt * enemyTimeScale;
-            if (distToPlayer < 4.2 && enemy.attackCooldown <= 0) {
-              enemy.attackCooldown = enemy.template.isBoss ? 1.7 : 2.1;
-              const dmg =
-                shieldTimer > 0
-                  ? Math.max(2, Math.round(enemy.template.attackDamage * 0.35))
-                  : enemy.template.attackDamage;
-              playerDamageCallbackRef.current(dmg);
-              celestialAudio.playHit();
-            }
-          } else {
-            const targetX =
-              enemy.template.spawn.x +
-              Math.cos(enemy.patrolPhase * 0.7) * enemy.template.patrolRadius;
-            const targetZ =
-              enemy.template.spawn.z +
-              Math.sin(enemy.patrolPhase * 0.7) * enemy.template.patrolRadius;
-            const dx = targetX - pos.x;
-            const dz = targetZ - pos.z;
-            pos.x += dx * dt * 1.2 * enemyTimeScale;
-            pos.z += dz * dt * 1.2 * enemyTimeScale;
+          pos.x += stepAi.moveX;
+          pos.z += stepAi.moveZ;
+          const surf = getSurfaceHeightAt(pos.x, pos.z);
+          if (surf !== null && enemy.brain.state !== 'patrol') {
+            pos.y = surf + 0.25;
+          } else if (enemy.brain.state === 'patrol') {
             pos.y = enemy.template.spawn.y + Math.sin(enemy.patrolPhase * 2.3) * 0.45;
-            enemy.rig.root.rotation.y = Math.atan2(dx, dz);
+          }
+          enemy.rig.root.rotation.y = stepAi.targetYaw;
+          enemy.alertBadge.visible = stepAi.showAlertMark;
+          enemy.rig.rightArm.rotation.x = THREE.MathUtils.lerp(enemy.rig.rightArm.rotation.x, stepAi.rightShoulderX, dt * 11);
+          enemy.rig.rightForearm.rotation.x = THREE.MathUtils.lerp(enemy.rig.rightForearm.rotation.x, stepAi.rightElbowX, dt * 11);
+          enemy.rig.bodyGroup.rotation.x = THREE.MathUtils.lerp(enemy.rig.bodyGroup.rotation.x, stepAi.bodyPitch, dt * 10);
+
+          if (stepAi.burnTickDamage > 0) {
+            enemy.hp = Math.max(1, enemy.hp - stepAi.burnTickDamage);
+          }
+
+          if (stepAi.dealMeleeStrike && Math.abs(playerPos.y - pos.y) < 3.6) {
+            const dmg =
+              shieldTimer > 0
+                ? Math.max(2, Math.round(enemy.template.attackDamage * 0.35))
+                : enemy.template.attackDamage;
+            playerDamageCallbackRef.current(dmg);
+            celestialAudio.playHit();
+          }
+
+          if (enemy.template.isBoss && enemy.brain.state !== 'patrol' && enemy.brain.state !== 'stagger') {
+            const phase = getBossPhase(enemy.hp, enemy.template.maxHp);
+            enemy.telegraphCooldown -= dt * enemyTimeScale;
+            if (enemy.telegraphCooldown <= 0) {
+              enemy.telegraphCooldown = phase.attackIntervalSec + 1.4;
+              const snapCenter = playerPos.clone();
+              const r = phase.telegraphRadius;
+              const dmgAmt = Math.round(enemy.template.attackDamage * phase.damageMultiplier);
+              const telegraph = new THREE.Mesh(
+                new THREE.RingGeometry(0.4, r, 32),
+                new THREE.MeshBasicMaterial({
+                  color: '#f43f5e',
+                  transparent: true,
+                  opacity: 0.42,
+                  side: THREE.DoubleSide,
+                }),
+              );
+              telegraph.rotation.x = -Math.PI / 2;
+              telegraph.position.set(snapCenter.x, snapCenter.y + 0.25, snapCenter.z);
+              let detonated = false;
+              spawnVfx(telegraph, 1.2, (_dt, p) => {
+                (telegraph.material as THREE.MeshBasicMaterial).opacity = 0.25 + p * 0.55;
+                if (p >= 0.92 && !detonated) {
+                  detonated = true;
+                  const horizDist = Math.hypot(
+                    playerPos.x - snapCenter.x,
+                    playerPos.z - snapCenter.z,
+                  );
+                  if (horizDist <= r && Math.abs(playerPos.y - snapCenter.y) < 3.6) {
+                    const finalDmg = shieldTimer > 0 ? Math.max(3, Math.round(dmgAmt * 0.35)) : dmgAmt;
+                    playerDamageCallbackRef.current(finalDmg);
+                    celestialAudio.playHit();
+                  }
+                }
+              });
+            }
           }
 
           const eFlap = Math.sin(elapsed * 4.5 + enemy.patrolPhase) * 0.32;
-          enemy.rig.leftWing.rotation.y = 0.25 + eFlap;
-          enemy.rig.rightWing.rotation.y = -0.25 - eFlap;
-          enemy.rig.halo.rotation.y -= dt * 1.1;
+          enemy.rig.leftWing.rotation.y = (stepAi.windupGlow > 0.5 ? 0.1 : 0.25) + eFlap;
+          enemy.rig.rightWing.rotation.y = -(stepAi.windupGlow > 0.5 ? 0.1 : 0.25) - eFlap;
+          enemy.rig.leftOuterWing.rotation.z = 0.32 + eFlap * 0.35;
+          enemy.rig.rightOuterWing.rotation.z = -0.32 - eFlap * 0.35;
+          enemy.rig.leftOuterWing.rotation.y = -0.18;
+          enemy.rig.rightOuterWing.rotation.y = 0.18;
+          enemy.rig.halo.rotation.y -= dt * (1.1 + stepAi.windupGlow * 3.0);
           if (enemy.hitFlash > 0) {
             enemy.hitFlash = Math.max(0, enemy.hitFlash - dt);
             const baseScale = enemy.template.isBoss ? 1.65 : 1.08;
@@ -1938,7 +2265,35 @@ export default function CelestiaWorldCanvas({
       camera.position.lerp(desiredCamPos, Math.min(1, dt * (isFlying ? 9 : 11)));
       const targetLookY = cameraDist < 5.5 ? 1.55 : 2.8;
       const smoothLookY = stepSpring(camLookYSpring, targetLookY, 75, 12, dt);
-      camera.lookAt(playerPos.x, playerPos.y + smoothLookY + shakeOffsetY, playerPos.z);
+      const leadScale = cameraDist < 5.2 ? 0 : 1;
+      let targetLeadX = Math.max(-1.35, Math.min(1.35, playerVel.x * 0.085)) * leadScale;
+      let targetLeadZ = Math.max(-1.35, Math.min(1.35, playerVel.z * 0.085)) * leadScale;
+      const targetLeadY = Math.max(-0.75, Math.min(0.6, playerVel.y * 0.045)) * leadScale;
+      if (leadScale > 0) {
+        let bestEnemyDist = 18;
+        let focusEnemy: RuntimeEnemy | null = null;
+        for (let ei = 0; ei < runtimeEnemies.length; ei++) {
+          const e = runtimeEnemies[ei];
+          if (!e.alive) continue;
+          const d = e.rig.root.position.distanceTo(playerPos);
+          if (d < bestEnemyDist) {
+            bestEnemyDist = d;
+            focusEnemy = e;
+          }
+        }
+        if (focusEnemy) {
+          targetLeadX += Math.max(-1.4, Math.min(1.4, (focusEnemy.rig.root.position.x - playerPos.x) * 0.16));
+          targetLeadZ += Math.max(-1.4, Math.min(1.4, (focusEnemy.rig.root.position.z - playerPos.z) * 0.16));
+        }
+      }
+      const leadX = stepSpring(camLeadXSpring, targetLeadX, 45, 9, dt);
+      const leadY = stepSpring(camLeadYSpring, targetLeadY, 45, 9, dt);
+      const leadZ = stepSpring(camLeadZSpring, targetLeadZ, 45, 9, dt);
+      camera.lookAt(
+        playerPos.x + leadX,
+        playerPos.y + smoothLookY + leadY + shakeOffsetY,
+        playerPos.z + leadZ,
+      );
 
       telemetryTimer += dt;
       if (telemetryTimer >= 0.25) {
@@ -2002,6 +2357,8 @@ export default function CelestiaWorldCanvas({
           controlScheme: activeScheme,
           gamepadName: lastGamepadName,
           fps: Math.round(fpsSmooth),
+          vigor,
+          locomotionMode: currentLocomotionMode,
         });
       }
 
@@ -2031,6 +2388,10 @@ export default function CelestiaWorldCanvas({
       featherTrailBaseMat.dispose();
       post?.dispose();
       cloudSystem.dispose();
+      meadowGrass.dispose();
+      interactions.dispose();
+      alertGeo.dispose();
+      alertMat.dispose();
       textures.dispose();
       hdriManager.dispose();
       renderer.dispose();

@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   Compass,
+  Eye,
+  EyeOff,
   Feather,
   Gamepad2,
   HelpCircle,
@@ -115,6 +117,8 @@ export default function CelestiaGame() {
   const [toast, setToast] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [showTouchPad, setShowTouchPad] = useState(false);
+  const [proHud, setProHud] = useState(false);
+  const [questExpanded, setQuestExpanded] = useState(false);
   const [nowTick, setNowTick] = useState(0);
 
   const castNonceRef = useRef(0);
@@ -179,6 +183,25 @@ export default function CelestiaGame() {
 
   const resumableSave = gameState ?? savedState;
   const anyModalOpen = grimoireOpen || skyMapOpen || helpOpen || awakeningOpen || Boolean(dialogue);
+
+  // Toggle Pro HUD / Immersion Mode with KeyH
+  useEffect(() => {
+    if (screen !== 'play') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (anyModalOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (e.code === 'KeyH') {
+        setProHud((prev) => {
+          const next = !prev;
+          showToast(next ? 'Pro HUD（没入モード）オン — [H]で復元' : '標準HUDへ戻しました');
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [screen, anyModalOpen, showToast]);
 
   // Passive HP / Ether regeneration & cooldown UI tick
   useEffect(() => {
@@ -563,50 +586,43 @@ export default function CelestiaGame() {
       {screen === 'play' && gameState && (
         <>
           {/* Top Bar */}
-          <div className="safe-hud-top pointer-events-none fixed top-0 right-0 left-0 z-30 flex items-start justify-between gap-2 p-2.5 sm:p-4">
-            {/* Top-Left: Angel Status & Story Objective */}
-            <div className="pointer-events-auto flex w-56 flex-col gap-2 sm:w-64 lg:w-80">
-              <div className="marble-panel-dark rounded-2xl px-3 py-2.5 text-white sm:px-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Feather className="h-4 w-4 shrink-0 text-amber-300" />
-                    <span className="font-serif-jp truncate whitespace-nowrap text-sm font-bold">
+          <div className="safe-hud-top pointer-events-none fixed top-0 right-0 left-0 z-30 flex items-start justify-between gap-2 p-2.5 sm:p-3.5">
+            {/* Top-Left: Compact Zelda Status Pill & Collapsible Quest Whisper */}
+            <div className="pointer-events-auto flex w-44 flex-col gap-1.5 sm:w-52">
+              <div className="marble-panel-dark rounded-2xl px-2.5 py-2 text-white">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1">
+                    <Feather className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <span className="font-serif-jp truncate whitespace-nowrap text-xs font-bold">
                       {gameState.playerName}
                     </span>
-                    <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
                       Lv.{gameState.level}
                     </span>
                   </div>
-                  <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-sky-200">
-                    能力 {gameState.unlockedIds.length}/30
+                  <span className="shrink-0 whitespace-nowrap text-[10px] font-semibold text-sky-200">
+                    {gameState.unlockedIds.length}/30
                   </span>
                 </div>
 
-                {/* HP Bar */}
-                <div className="mt-2">
-                  <div className="mb-0.5 flex justify-between text-[10px] text-emerald-200">
-                    <span>聖命 HP</span>
-                    <span>
-                      {Math.ceil(gameState.hp)} / {gameState.maxHp}
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-900/70">
+                {/* Slim Glowing HP Bar */}
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <span className="w-4 text-[9px] font-bold text-emerald-300">HP</span>
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900/75">
                     <div
                       className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 transition-all duration-200"
                       style={{ width: `${Math.min(100, (gameState.hp / gameState.maxHp) * 100)}%` }}
                     />
                   </div>
+                  <span className="w-7 text-right font-mono text-[9px] text-emerald-200">
+                    {Math.ceil(gameState.hp)}
+                  </span>
                 </div>
 
-                {/* Ether Bar */}
-                <div className="mt-1.5">
-                  <div className="mb-0.5 flex justify-between text-[10px] text-sky-200">
-                    <span>エーテル MP</span>
-                    <span>
-                      {Math.floor(gameState.ether)} / {gameState.maxEther}
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-900/70">
+                {/* Slim Glowing Ether Bar */}
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="w-4 text-[9px] font-bold text-sky-300">MP</span>
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900/75">
                     <div
                       className="h-full rounded-full bg-gradient-to-r from-sky-400 to-amber-200 transition-all duration-200"
                       style={{
@@ -614,44 +630,50 @@ export default function CelestiaGame() {
                       }}
                     />
                   </div>
+                  <span className="w-7 text-right font-mono text-[9px] text-sky-200">
+                    {Math.floor(gameState.ether)}
+                  </span>
                 </div>
 
                 {telemetry.activeBuffLabel && (
-                  <p className="mt-1.5 truncate text-[10px] font-semibold text-amber-200">
-                    効果中: {telemetry.activeBuffLabel}
+                  <p className="mt-1 truncate text-[9px] font-semibold text-amber-200">
+                    {telemetry.activeBuffLabel}
                   </p>
                 )}
 
                 {gameState.unlockedIds.length >= ABILITIES.length && (
-                  <p className="mt-1.5 flex items-center gap-1 text-[10px] font-bold text-amber-300">
-                    <Trophy className="h-3.5 w-3.5" />
-                    全30天使能力コンプリート達成！
+                  <p className="mt-1 flex items-center gap-1 text-[9px] font-bold text-amber-300">
+                    <Trophy className="h-3 w-3" />
+                    全30天使能力達成！
                   </p>
                 )}
               </div>
 
-              {/* Current Story Objective */}
-              <div className="marble-panel rounded-2xl px-3 py-2 text-xs text-slate-800 sm:px-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold tracking-wider text-amber-800 uppercase">
-                  <div className="flex min-w-0 items-center gap-1">
-                    <Compass className="h-3.5 w-3.5 shrink-0" />
+              {/* Collapsible 1-Line Quest Whisper (hidden in Pro HUD) */}
+              {!proHud && (
+                <button
+                  type="button"
+                  onClick={() => setQuestExpanded((v) => !v)}
+                  className="marble-panel max-w-[13.5rem] rounded-xl px-2.5 py-1.5 text-left text-[11px] text-slate-800 transition hover:bg-white sm:max-w-[16rem]"
+                  title="クリックで目的の詳細を表示/折りたたみ"
+                >
+                  <div className="flex items-center gap-1 text-[10px] font-bold text-amber-800">
+                    <Compass className="h-3 w-3 shrink-0" />
                     <span className="truncate">
-                      {currentChapter ? currentChapter.title : '全章クリア・自由探索＆全30能力覚醒'}
+                      {currentChapter ? currentChapter.title : '自由探索・全30能力覚醒'}
                     </span>
                   </div>
-                  <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-900/10 px-2 py-0.5 text-[10px] font-semibold text-sky-900 normal-case xl:hidden">
-                    {telemetry.currentIslandName}
-                    {telemetry.isFlying ? ' ・飛翔中' : ''}
-                  </span>
-                </div>
-                <p className="mt-0.5 leading-snug text-slate-700">
-                  {currentChapter
-                    ? currentChapter.objective
-                    : `すべての島を自由に飛び回り、聖壇や敵浄化で残り ${
-                        ABILITIES.length - gameState.unlockedIds.length
-                      } 種の能力を解放しましょう！`}
-                </p>
-              </div>
+                  {questExpanded && (
+                    <p className="mt-1 text-[10px] leading-snug text-slate-700">
+                      {currentChapter
+                        ? currentChapter.objective
+                        : `聖壇や敵浄化で残り ${
+                            ABILITIES.length - gameState.unlockedIds.length
+                          } 種の能力を解放しましょう！`}
+                    </p>
+                  )}
+                </button>
+              )}
 
               {/* Pending Awakening Button */}
               {gameState.pendingAwakenings > 0 && awakeningCandidates.length > 0 && (
@@ -659,10 +681,10 @@ export default function CelestiaGame() {
                   id="btn-open-awakening"
                   type="button"
                   onClick={() => setAwakeningOpen(true)}
-                  className="celestial-btn flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold"
+                  className="celestial-btn flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-bold"
                 >
-                  <Sparkles className="h-4 w-4" />
-                  新能力を覚醒できます！（残り {gameState.pendingAwakenings} 回）
+                  <Sparkles className="h-3.5 w-3.5" />
+                  能力覚醒（{gameState.pendingAwakenings}）
                 </button>
               )}
             </div>
@@ -695,8 +717,31 @@ export default function CelestiaGame() {
             </div>
 
             {/* Top-Right: Minimap & Utility Controls */}
-            <div className="pointer-events-auto flex flex-col items-end gap-2">
+            <div
+              className={`pointer-events-auto flex flex-col items-end gap-2 transition-opacity duration-300 ${
+                proHud
+                  ? 'opacity-55 hover:opacity-100'
+                  : telemetry.isFlying
+                    ? 'opacity-75 hover:opacity-100'
+                    : 'opacity-100'
+              }`}
+            >
               <div className="flex flex-wrap justify-end gap-1.5">
+                <button
+                  id="btn-toggle-hud"
+                  type="button"
+                  onClick={() => setProHud((v) => !v)}
+                  className={`rounded-xl border p-2 transition ${
+                    proHud
+                      ? 'border-amber-400 bg-amber-100 text-amber-950'
+                      : 'marble-panel text-slate-700 hover:bg-white'
+                  }`}
+                  title="Pro HUD（没入モード）切替 [H]"
+                  aria-label="HUD表示切替"
+                >
+                  {proHud ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+
                 <button
                   id="btn-open-grimoire"
                   type="button"
@@ -795,14 +840,16 @@ export default function CelestiaGame() {
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSkyMapOpen(true)}
-                className="hidden cursor-pointer rounded-full transition hover:scale-105 sm:block"
-                title="クリックして天界マップ（光輪転移）を開く"
-              >
-                <WorldMinimap telemetry={telemetry} storyChapter={gameState.storyChapter} />
-              </button>
+              {!proHud && (
+                <button
+                  type="button"
+                  onClick={() => setSkyMapOpen(true)}
+                  className="hidden cursor-pointer rounded-full transition hover:scale-105 sm:block"
+                  title="クリックして天界マップ（光輪転移）を開く"
+                >
+                  <WorldMinimap telemetry={telemetry} storyChapter={gameState.storyChapter} />
+                </button>
+              )}
 
               {telemetry.gamepadName && (
                 <div className="marble-panel-dark flex items-center gap-1.5 rounded-full px-3 py-1 text-[10px] font-semibold text-amber-200">
@@ -901,8 +948,55 @@ export default function CelestiaGame() {
             />
           )}
 
+          {/* Contextual Circular Zelda Wing / Climb Vigor Ring (appears ONLY while active/depleting!) */}
+          {!anyModalOpen &&
+            ((telemetry.vigor ?? 1) < 0.985 ||
+              telemetry.locomotionMode === 'climb' ||
+              telemetry.locomotionMode === 'slide') && (() => {
+              const v = Math.max(0, Math.min(1, telemetry.vigor ?? 1));
+              const radius = 17;
+              const circ = 2 * Math.PI * radius;
+              const dashOffset = circ * (1 - v);
+              const low = v < 0.28;
+              return (
+                <div
+                  className="pointer-events-none fixed top-[42%] left-[58%] z-20 flex h-12 w-12 items-center justify-center rounded-full bg-slate-950/35"
+                  aria-label="翼・登攀バイガー"
+                >
+                  <svg className="h-11 w-11 -rotate-90" viewBox="0 0 44 44">
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r={radius}
+                      fill="none"
+                      stroke="rgba(15,23,42,0.55)"
+                      strokeWidth="4.5"
+                    />
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r={radius}
+                      fill="none"
+                      stroke={low ? '#fb7185' : '#34d399'}
+                      strokeWidth="4.5"
+                      strokeLinecap="round"
+                      strokeDasharray={circ}
+                      strokeDashoffset={dashOffset}
+                    />
+                  </svg>
+                  <Feather
+                    className={`absolute h-3.5 w-3.5 ${low ? 'text-rose-300' : 'text-emerald-200'}`}
+                  />
+                </div>
+              );
+            })()}
+
           {/* Bottom Ability Hotbar (3 Equipped Slots) & Control Bar */}
-          <div className="safe-hud-bottom pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex flex-col items-center gap-1.5 p-2.5 sm:p-4">
+          <div
+            className={`safe-hud-bottom pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex flex-col items-center gap-1.5 p-2.5 sm:p-4 transition-opacity duration-300 ${
+              proHud ? 'opacity-65 hover:opacity-100' : 'opacity-100'
+            }`}
+          >
             <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5">
               {gameState.equippedSlots.map((abilityId, slotIdx) => {
                 const ability = getAbilityById(abilityId);
@@ -957,9 +1051,9 @@ export default function CelestiaGame() {
               })}
             </div>
 
-            {!showTouchPad && (
-              <div className="hidden rounded-full bg-sky-950/75 px-4 py-1 text-[11px] text-sky-100 lg:block">
-                移動: {hints.move} ・ 飛翔: {hints.fly} ・ 疾走: {hints.dash} ・ 図鑑: {hints.grimoire} ・ 転移: ミニマップクリック
+            {!showTouchPad && !proHud && (
+              <div className="hidden rounded-full bg-sky-950/75 px-3.5 py-1 text-[10px] text-sky-100 lg:block">
+                移動: {hints.move} ・ 飛翔: {hints.fly} ・ 滑走: C ・ 疾走: {hints.dash} ・ HUD: H ・ 図鑑: {hints.grimoire}
               </div>
             )}
           </div>

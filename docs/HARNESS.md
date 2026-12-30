@@ -27,6 +27,9 @@
       - **Pitfall #15**: 遠景スクリーンショット1枚だけではキャラクターの顔・前髪・岩盤貫通を見落とし、2D試遊版を別実装すると本番3Dと品質乖離が起きる → **全景＋正面クローズアップの2アングル目視検品**と、**Rolldownによる本番3Dエンジンの自己完結HTML単一ソースバンドル（`scripts/build-standalone.mjs`）**を標準化する
       - **Pitfall #16**: フルスクリーンWebGLの上に多数の `backdrop-filter: blur()` パネルを重ね、さらに `animate()` 内で `new THREE.Vector3`/`Color`/`.clone()` を毎フレーム生成すると、iPad/Safari WebKitで合成負荷＋GCスパイクにより激しくカクつく → **`backdrop-filter` 撤廃＋事前確保スクラッチ/プール化＋VRAMテクスチャキャッシュ＋タッチ端末自動 `medium`（シングルパス DPR 1.25）** を標準化する
       - **Pitfall #17**: `<body>` に `touch-none` を付与するとiPadOS Safariでモーダル内スクロールがロックされ、完全球体メッシュ＋円錐パーツ鼻では顔に「シミュレーション感」が残る → **キャンバスラッパーのみ `touch-none`＋モーダル `celestial-scroll` (`pan-y`)、縦長FOV補正、UV整合済み頂点スカルプト顔造形（顎・頬・眼窩・連続3D鼻・唇）** を採用する
+      - **Pitfall #18**: `optimizeStaticGroup` は `userData.keepDynamic = true` が未設定の子孫をすべて結合・固定するため、新設した膝（`shin`）・肘（`forearm`）・2関節外翼（`outerWing`）・水面・風揺れバナーが動かなくなる → **必ず `optimizeStaticGroup` 呼び出し前に全サブ関節・動的メッシュへ `userData.keepDynamic = true` を設定する**
+      - **Pitfall #19**: 2関節翼の折りたたみ（`rotation.y`）で左右の右手系符号を逆にする、あるいはスポーン地点の真後ろ（`x≈0, z>18`）に樹木があると上昇カメラに樹冠が被る → **右手系検証（`leftOuterWing.rotation.y < 0`, `rightOuterWing.rotation.y > 0` で後方収納）と、王都スポーン南側カメラ回廊の樹木除外** を標準チェック化する
+      - **Pitfall #20**: Web Audio で毎フレーム `AudioBuffer` / `GainNode` を生成したり、単発オシレーターだけで環境音を済ませると負荷・臨場感の両面で劣る → **単一2秒ピンクノイズバッファ＋永続風/水バスを約15Hzの `setTargetAtTime` でゼロGC変調し、歩調ゼロクロス同期の材質別足音（`marble`/`grass`/`water`）と組み合わせる**
 3. **小ステップ実装＋自動検証ゲート（改善案C由来）**
    - すべての変更後に `npm run typecheck && npm run test && npm run lint && npm run build` を実行し、エラー0件かつ全テスト通過を確認してから次ステップへ進む。
 4. **3D・ビジュアル表現 12技法ステップ適用 & 軽量化標準（全プロジェクト共通標準）**
@@ -130,6 +133,27 @@
   - **案7B（ゼロGC＋WebKit `backdrop-filter`撤廃＋VRAM顔キャッシュ＋タッチ自動`medium`プロファイル）**: 毎フレームの `Vector3`/`Color`/`Set`/羽毛`.clone()`をゼロ化し、iPad/スマホでシングルパス（DPR上限1.25・影512・2フレーム更新）を自動選択。
   - **案7C（iPad縦/横レスポンシブHUD＋縦長FOV補正＋UV整合3D頂点スカルプト顔造形＆曲線ヘア）**: `ResizeObserver`＋キャンバス直接タッチカメラ＋モーダル指スクロール（`pan-y`）に加え、顎・頬・眼窩・連続3D鼻筋・上下唇を頂点彫刻しアーモンド宝石瞳を整合描画。
 - **採用理由（Harness v4.1 = 7B + 7C統合）**: `typecheck` / `lint` / `build` 0エラー・Vitest 21/21全合格、PC（`1280×800`）・iPad縦（`820×1180`）・iPad横（`1180×820`）・正面斜め拡大クローズアップの全4アングルで重なりゼロ＆造形整合を実証し、軽量化・iPad操作性・脱シミュレーション感を同時達成した。
+
+---
+
+### Cycle 8：ゼルダ級6本柱オーバーホール（世界・多関節＆体術・化学反応・状況判断AI・予測カメラ＆Pro HUD・空間音響）（Harness v4.1 → v5.0）
+
+- **対象タスク（同一タスク）**: 現状画面とゼルダとの差が大きい順（#1世界 → #2多関節キャラ＆登攀/滑走 → #3元素化学反応 → #4状況判断NPC/敵AI → #5予測カメラ＆Pro HUD → #6動的空間音響）に全6柱を段階実装し、各工程で Before/After 比較画像・無料CC0素材候補（`docs/FREE_ASSETS.md`）・残課題を報告する。
+- **モデル条件**: 固定（再学習・ファインチューニングなし）
+
+#### 比較評価結果（Probe）
+
+| 条件 | 品質・整合性 | 描画性能／軽量化 | 検証性・回帰耐性 | 主な観察結果 |
+| :--- | :---: | :---: | :---: | :--- |
+| **Baseline v4.1** | 7.2 / 10 | 中（ゼロGC済み） | 高（21テスト） | 平坦草原・球体3個の木・1枚翼・棒状脚腕・固定NPC・単発音のみ。 |
+| **改善案8A**（全6柱を一括リライト） | 5.8 / 10 | リスク大 | 低 | シェーダー・`keepDynamic`・カメラ回廊干渉が同時発生し切り分け困難。却下。 |
+| **改善案8B**（純粋TSモジュール分離＋1柱ずつ Before/After＋単体テスト必須） | **9.4 / 10** | 高 | **最高（6ファイル30テスト）** | `characterPhysics.ts` / `worldInteractions.ts` / `situationalAi.ts` を分離し全30テスト合格＋実機スクショで上昇気流の白飛びと南側樹木被りを即発見・解消。**採用。** |
+| **改善案8C**（`InstancedMesh` 距離テーパー草原＋遅延表情キャッシュ＋15Hz `setTargetAtTime` 音響バス） | 8.8 / 10 | **最高** | 高 | 3,200束の3D草原＋野花を2ドローコール化、自己完結HTMLは `+45KB`（計 `1086.7KB`）に抑制。**採用。** |
+
+#### 採用理由（Harness v5.0 = 8B + 8C統合）
+- 「1柱ずつインパクト順に実装して実機スクリーンショットで検品する手順（8B）」と「インスタンシング距離テーパー・遅延キャッシュ・ゼロGC空間音響バス制約（8C）」を組み合わせた **Harness v5.0** により、`typecheck / test (30/30) / lint (0 errors, 0 warnings) / build` 全合格と実機WebGLエラー0件を維持したままゼルダ級の密度・反応性・操作感・音響を達成した。
+- **永続化先**: グローバルスキル `harness2-global-workflow`、`GEMINI.md`、`docs/HARNESS.md`、`docs/FREE_ASSETS.md`、`README.md`
+
 
 
 
