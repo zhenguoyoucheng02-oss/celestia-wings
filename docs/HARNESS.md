@@ -154,6 +154,22 @@
 - 「1柱ずつインパクト順に実装して実機スクリーンショットで検品する手順（8B）」と「インスタンシング距離テーパー・遅延キャッシュ・ゼロGC空間音響バス制約（8C）」を組み合わせた **Harness v5.0** により、`typecheck / test (30/30) / lint (0 errors, 0 warnings) / build` 全合格と実機WebGLエラー0件を維持したままゼルダ級の密度・反応性・操作感・音響を達成した。
 - **永続化先**: グローバルスキル `harness2-global-workflow`、`GEMINI.md`、`docs/HARNESS.md`、`docs/FREE_ASSETS.md`、`README.md`
 
+---
+
+### Cycle 9 — 12項目3D表現・生体力学・全身フレーミング総仕上げ（Harness v5.1）
+
+#### 1. 現状整理と3つの改善案
+- **課題**: 前回サイクルで6柱の骨格を構築したものの、①全身（足元まで）が開始直後やスマホ・iPadで途切れて見えるカメラ問題（`showcase`→`play` 遷移補間＋HUD下端余白未考慮）、②衣装/肌/樹皮/葉/天馬の質感のさらなる底上げ（アルベド・ファー・グルーミング・SSS）、③被写界深度（DoF）設定トグルと生体力学レイヤー（腰/背骨反回旋・踵→爪先ロール・接地シャドウ）の統合が未了だった。
+- **改善案9A**: カメラ補間のみ調整し、シェーダーは現状維持。
+- **改善案9B**: 純粋TSモジュール `biomechanics.ts` + `furShader.ts`（距離LOD付きファー＆太陽光連動SSS）+ `THREE.LOD`（樹木/岩）+ `DepthTexture` 単一パスDoF（ON/OFFトグル）を統合。
+- **改善案9C**: 上記に加え、全ハードウェア/ソフトウェアGPUで `showcase`→`play` 初回フレームカメラ位置即時スナップ＋アスペクト比に応じた `computeHeroFraming` により全端末で全身・足元接地を保証。
+
+#### 2. 評価・採用（Harness v5.1 = 9B + 9C）
+- `typecheck` 0エラー / `vitest` 7ファイル **34/34** 全合格 / `eslint` 0エラー・0警告 / `next build` 成功 / Headless Chrome WebGL実機検証（Desktop `1280×800`・iPad `820×1180`・Phone `390×844`）でコンソール＆シェーダーエラー0件・全身表示＆DoFトグルを確認。
+- 自己完結3DオフラインHTMLも **`1114.9 KB`**（Cycle 8比 `+28.2 KB`）に維持。
+- **教訓（Pitfall #21）**: `showcase` 軌道カメラから `play` へ遷移する際、`lerp` のままだと低フレーム環境や開始直後に数秒間キャラクター正面／途切れ状態になる。遷移初回フレームで `camera.position.copy(desiredCamPos)` スナップが必須。
+
+
 
 
 

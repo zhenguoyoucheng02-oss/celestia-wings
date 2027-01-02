@@ -225,9 +225,10 @@ export function computeArticulatedLimbPose(
     const sR = -sL;
     pose.leftHipX = sL * amp;
     pose.rightHipX = sR * amp;
-    // Knee bends backward (+) on swing recovery phase
-    pose.leftKneeX = Math.max(0.06, (Math.cos(walkPhase) * 0.5 + 0.42) * (0.58 + runBlend * 0.42));
-    pose.rightKneeX = Math.max(0.06, (-Math.cos(walkPhase) * 0.5 + 0.42) * (0.58 + runBlend * 0.42));
+    // Knee flexes (+) during the forward SWING (hip angle decreasing → cos < 0) and stays
+    // nearly straight through stance, like a real gait cycle.
+    pose.leftKneeX = Math.max(0.06, (-Math.cos(walkPhase) * 0.5 + 0.38) * (0.62 + runBlend * 0.5));
+    pose.rightKneeX = Math.max(0.06, (Math.cos(walkPhase) * 0.5 + 0.38) * (0.62 + runBlend * 0.5));
     pose.leftShoulderX = -sL * amp * (0.68 + runBlend * 0.25);
     pose.rightShoulderX = -sR * amp * (0.68 + runBlend * 0.25);
     pose.leftElbowX = -0.34 - runBlend * 0.52;

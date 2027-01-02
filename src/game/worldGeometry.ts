@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WORLD_BRIDGES, WORLD_ISLANDS, type BridgeDef, type IslandDef } from './worldData';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { optimizeStaticGroup } from './meshOptimizer';
+import { applySubsurfaceScattering, SHARED_SUN_DIR } from './furShader';
 
 export const WORLD_WIND_UNIFORM = { value: 0 };
 export const WORLD_GRASS_PLAYER_UNIFORM = { value: new THREE.Vector3(0, 0, 21.5) };
@@ -803,25 +804,35 @@ export function buildIslandMesh(
     }
   }
 
-  // 8. Multi-Bough Painterly Zelda Trees, Mossy Boulders, Ancient Ruin Arches & Wild Roses
+  // 8. Multi-Bough Painterly Zelda Trees (Subdivided + LOD), Mossy Boulders (LOD), Ancient Ruin Arches & Wild Roses
   if (!isAbyssal) {
     const trunkMat = new THREE.MeshStandardMaterial({
-      color: '#6b4930',
-      normalMap: textures.cliffRock.normalMap,
-      normalScale: new THREE.Vector2(1.1, 1.1),
-      roughness: 0.9,
+      color: '#d8c2ad',
+      map: textures.treeBark.map,
+      normalMap: textures.treeBark.normalMap,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      roughnessMap: textures.treeBark.roughnessMap,
+      roughness: 0.88,
     });
     const leafMat = new THREE.MeshStandardMaterial({
       color: island.theme === 'rainbow' ? '#2f9e6f' : '#2d8a56',
-      roughness: 0.64,
+      map: textures.foliage.map,
+      normalMap: textures.foliage.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: textures.foliage.roughnessMap,
+      roughness: 0.62,
       emissive: new THREE.Color('#1d5e37'),
-      emissiveIntensity: 0.2,
+      emissiveIntensity: 0.16,
     });
     const sunlitLeafMat = new THREE.MeshStandardMaterial({
       color: island.theme === 'rainbow' ? '#8be8b6' : '#7ed96c',
-      roughness: 0.56,
+      map: textures.foliage.map,
+      normalMap: textures.foliage.normalMap,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughnessMap: textures.foliage.roughnessMap,
+      roughness: 0.54,
       emissive: new THREE.Color(island.theme === 'rainbow' ? '#f472b6' : '#85cc49'),
-      emissiveIntensity: 0.24,
+      emissiveIntensity: 0.18,
     });
     for (const mat of [leafMat, sunlitLeafMat]) {
       mat.onBeforeCompile = (shader) => {
@@ -837,23 +848,35 @@ export function buildIslandMesh(
              transformed.z += cos(swayPhase * 0.85) * heightFactor * 0.72;`,
           );
       };
+      applySubsurfaceScattering(mat, {
+        color: island.theme === 'rainbow' ? '#fbcfe8' : '#bef264',
+        strength: 0.38,
+        wrap: 0.25,
+      });
     }
     const roseMat = new THREE.MeshStandardMaterial({
       color: island.theme === 'rainbow' ? '#f9a8d4' : '#fffdf7',
-      emissive: island.theme === 'rainbow' ? '#db2777' : '#fef3c7',
-      emissiveIntensity: 0.34,
+      emissive: new THREE.Color(island.theme === 'rainbow' ? '#db2777' : '#fef3c7'),
+      emissiveIntensity: 0.26,
       roughness: 0.45,
+    });
+    applySubsurfaceScattering(roseMat, {
+      color: island.theme === 'rainbow' ? '#f472b6' : '#fef08a',
+      strength: 0.42,
+      wrap: 0.24,
     });
     const boulderMat = new THREE.MeshStandardMaterial({
       color: '#a8b2be',
       map: textures.cliffRock.map,
       normalMap: textures.cliffRock.normalMap,
       normalScale: new THREE.Vector2(1.4, 1.4),
+      roughnessMap: textures.cliffRock.roughnessMap,
       roughness: 0.88,
     });
     const mossCapMat = new THREE.MeshStandardMaterial({
       color: '#5ea86b',
-      roughness: 0.86,
+      map: textures.foliage.map,
+      roughness: 0.84,
     });
 
     const islandTrees = WORLD_TREES.filter((t) => t.islandId === island.id);
@@ -861,30 +884,31 @@ export function buildIslandMesh(
       const tDef = islandTrees[i];
       const tx = tDef.x - island.center.x;
       const tz = tDef.z - island.center.z;
-      const tree = new THREE.Group();
-      tree.position.set(tx, 0, tz);
       const tScale = 0.88 + (i % 3) * 0.16;
+
+      // High-detail subdivided tree (LOD 0: < 68m)
+      const treeHi = new THREE.Group();
 
       // Flared roots anchoring trunk naturally into meadow
       for (let rIdx = 0; rIdx < 3; rIdx++) {
         const ra = (rIdx / 3) * Math.PI * 2 + i * 0.7;
         const root = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.11, 0.24, 0.95, 6),
+          new THREE.CylinderGeometry(0.11, 0.24, 0.95, 8),
           trunkMat,
         );
         root.position.set(Math.cos(ra) * 0.28, 0.22, Math.sin(ra) * 0.28);
         root.rotation.z = -Math.cos(ra) * 0.65;
         root.rotation.x = Math.sin(ra) * 0.65;
-        tree.add(root);
+        treeHi.add(root);
       }
 
-      // Curved leaning lower trunk
+      // Curved leaning lower trunk (subdivided 12 radial segments)
       const lean = ((i % 2) * 2 - 1) * 0.12;
-      const lowerTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.38, 2.2, 8), trunkMat);
+      const lowerTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.38, 2.2, 12), trunkMat);
       lowerTrunk.position.set(0, 1.05, 0);
       lowerTrunk.rotation.z = lean;
       lowerTrunk.castShadow = true;
-      tree.add(lowerTrunk);
+      treeHi.add(lowerTrunk);
 
       // 3 Forked upper boughs radiating into wide Zelda canopy
       const boughSpecs = [
@@ -895,60 +919,84 @@ export function buildIslandMesh(
       for (const b of boughSpecs) {
         const bx = Math.cos(b.angle) * b.len * 0.52;
         const bz = Math.sin(b.angle) * b.len * 0.52;
-        const bough = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.2, b.len, 6), trunkMat);
+        const bough = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.2, b.len, 8), trunkMat);
         bough.position.set(bx * 0.65, b.y + 0.15, bz * 0.65);
         bough.rotation.z = -Math.cos(b.angle) * b.tilt;
         bough.rotation.x = Math.sin(b.angle) * b.tilt;
         bough.castShadow = true;
-        tree.add(bough);
+        treeHi.add(bough);
 
-        // Shadowed lower leaf cushion + bright sunlit upper crown puff
-        const lowerLeaf = new THREE.Mesh(new THREE.IcosahedronGeometry(b.s, 1), leafMat);
+        // Subdivided lower leaf cushion + bright sunlit upper crown puff
+        const lowerLeaf = new THREE.Mesh(new THREE.IcosahedronGeometry(b.s, 2), leafMat);
         lowerLeaf.scale.set(1.22, 0.72, 1.15);
         lowerLeaf.position.set(bx * 1.18, b.y + 0.9, bz * 1.18);
         lowerLeaf.castShadow = true;
         lowerLeaf.receiveShadow = true;
-        tree.add(lowerLeaf);
+        treeHi.add(lowerLeaf);
 
-        const upperLeaf = new THREE.Mesh(new THREE.IcosahedronGeometry(b.s * 0.82, 1), sunlitLeafMat);
+        const upperLeaf = new THREE.Mesh(new THREE.IcosahedronGeometry(b.s * 0.82, 2), sunlitLeafMat);
         upperLeaf.scale.set(1.18, 0.74, 1.1);
         upperLeaf.position.set(bx * 1.05 + 0.18, b.y + 1.48, bz * 1.05 - 0.15);
         upperLeaf.castShadow = true;
-        tree.add(upperLeaf);
+        treeHi.add(upperLeaf);
       }
       // Central crown dome tying all 3 boughs into a lush silhouette
-      const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(1.42, 1), sunlitLeafMat);
+      const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(1.42, 2), sunlitLeafMat);
       crown.scale.set(1.26, 0.78, 1.22);
       crown.position.set(0, 4.15, 0);
       crown.castShadow = true;
-      tree.add(crown);
+      treeHi.add(crown);
 
       // Blooming celestial rose bushes around roots
       for (let b = 0; b < 3; b++) {
         const ba = (b / 3) * Math.PI * 2 + i;
-        const blossom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), roseMat);
+        const blossom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 1), roseMat);
         blossom.position.set(Math.cos(ba) * 1.05, 0.34, Math.sin(ba) * 1.05);
-        tree.add(blossom);
+        treeHi.add(blossom);
       }
 
-      tree.scale.setScalar(tScale);
-      group.add(tree);
+      // Low-poly LOD 1 (>= 68m): 2 meshes only for distant islands
+      const treeLo = new THREE.Group();
+      const loTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.36, 2.5, 6), trunkMat);
+      loTrunk.position.y = 1.25;
+      const loCrown = new THREE.Mesh(new THREE.IcosahedronGeometry(2.15, 0), leafMat);
+      loCrown.scale.set(1.15, 0.78, 1.15);
+      loCrown.position.y = 3.6;
+      treeLo.add(loTrunk, loCrown);
 
-      // Paired mossy boulders & occasional weathered ancient column ruin beside meadow trees
+      const treeLod = new THREE.LOD();
+      treeLod.addLevel(treeHi, 0);
+      treeLod.addLevel(treeLo, 68);
+      treeLod.position.set(tx, 0, tz);
+      treeLod.scale.setScalar(tScale);
+      treeLod.userData.keepDynamic = true;
+      group.add(treeLod);
+
+      // Paired mossy boulders (LOD 0 subdivided / LOD 1 simplified) & ancient ruin arch
       if (i % 2 === 0) {
-        const rockGeo = new THREE.DodecahedronGeometry(0.75 + (i % 3) * 0.2, 1);
-        const rock = new THREE.Mesh(rockGeo, boulderMat);
+        const rRad = 0.75 + (i % 3) * 0.2;
+        const rockHi = new THREE.Group();
+        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rRad, 2), boulderMat);
         rock.scale.set(1.35, 0.72, 1.05);
-        rock.position.set(tx + Math.cos(i * 1.7) * 2.1, 0.32, tz + Math.sin(i * 1.7) * 2.1);
-        rock.rotation.y = i * 0.9;
         rock.castShadow = true;
         rock.receiveShadow = true;
-        group.add(rock);
+        rockHi.add(rock);
 
-        const moss = new THREE.Mesh(new THREE.SphereGeometry(0.68, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.45), mossCapMat);
+        const moss = new THREE.Mesh(new THREE.SphereGeometry(0.68, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45), mossCapMat);
         moss.scale.set(1.28, 0.42, 1.0);
-        moss.position.set(rock.position.x, 0.56, rock.position.z);
-        group.add(moss);
+        moss.position.y = 0.24;
+        rockHi.add(moss);
+
+        const rockLo = new THREE.Mesh(new THREE.DodecahedronGeometry(rRad, 0), boulderMat);
+        rockLo.scale.set(1.35, 0.72, 1.05);
+
+        const rockLod = new THREE.LOD();
+        rockLod.addLevel(rockHi, 0);
+        rockLod.addLevel(rockLo, 58);
+        rockLod.position.set(tx + Math.cos(i * 1.7) * 2.1, 0.32, tz + Math.sin(i * 1.7) * 2.1);
+        rockLod.rotation.y = i * 0.9;
+        rockLod.userData.keepDynamic = true;
+        group.add(rockLod);
       }
       if (i === 1 && island.radius > 20) {
         // Broken fluted sanctuary ruin arch in outer meadow
@@ -1753,16 +1801,42 @@ export function createInteractiveMeadowGrass(
         wPos.y -= (1.0 - distFade) * hMask * 0.65;
         vec4 mvPosition = viewMatrix * wPos;
         gl_Position = projectionMatrix * mvPosition;`,
+      )
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSunDir;
+        varying vec3 vGrassWPos;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vGrassWPos = wPos.xyz;`,
+      );
+    shader.uniforms.uSunDir = SHARED_SUN_DIR;
+    shader.fragmentShader =
+      `uniform vec3 uSunDir;\nvarying vec3 vGrassWPos;\n` +
+      shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `vec3 gView = normalize(cameraPosition - vGrassWPos);
+        float gBack = pow(clamp(dot(gView, -uSunDir), 0.0, 1.0), 3.0);
+        gl_FragColor.rgb += vec3(0.76, 0.96, 0.48) * gBack * 0.34;
+        #include <dithering_fragment>`,
       );
   };
 
-  const flowerGeo = new THREE.OctahedronGeometry(0.16, 0);
+  const flowerGeo = new THREE.OctahedronGeometry(0.16, 1);
   flowerGeo.scale(1.1, 0.55, 1.1);
   const flowerMat = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     roughness: 0.42,
     emissive: new THREE.Color('#fef3c7'),
-    emissiveIntensity: 0.28,
+    emissiveIntensity: 0.22,
+  });
+  applySubsurfaceScattering(flowerMat, {
+    color: '#fef08a',
+    strength: 0.44,
+    wrap: 0.25,
   });
 
   const nonAbyssal = WORLD_ISLANDS.filter((isl) => isl.theme !== 'abyssal');
@@ -1785,7 +1859,7 @@ export function createInteractiveMeadowGrass(
     new THREE.Color('#bae6fd'),
   ];
 
-  // Weight spawn counts toward citadel & larger islands so opening shot is lush
+  // Weight spawn counts toward citadel & larger islands; groom yaw & length along coherent celestial wind flow
   for (let i = 0; i < maxGrass; i++) {
     const isl =
       i < maxGrass * 0.42
@@ -1800,10 +1874,14 @@ export function createInteractiveMeadowGrass(
     const wx = isl.center.x + Math.cos(ang) * rad;
     const wz = isl.center.z + Math.sin(ang) * rad;
     if (getWaterPoolAt(wx, wz)) continue;
-    const scale = 0.72 + rand() * 0.85;
+    const radialRatio = (rad - minR) / Math.max(0.1, maxR - minR);
+    // Grooming: coherent wind-flow direction + gentle height taper toward cliff rim & plaza edge
+    const flowYaw = Math.sin(wx * 0.055) * 0.42 + Math.cos(wz * 0.048) * 0.32 + 0.45 + (rand() - 0.5) * 0.28;
+    const lengthTaper = 0.78 + Math.sin(radialRatio * Math.PI) * 0.42;
+    const scale = (0.72 + rand() * 0.65) * lengthTaper;
     dummy.position.set(wx, isl.center.y + 0.08, wz);
-    dummy.rotation.set((rand() - 0.5) * 0.12, rand() * Math.PI * 2, (rand() - 0.5) * 0.12);
-    dummy.scale.set(scale, scale * (0.85 + rand() * 0.45), scale);
+    dummy.rotation.set(0.08 + (rand() - 0.5) * 0.05, flowYaw, 0.06 + (rand() - 0.5) * 0.05);
+    dummy.scale.set(scale, scale * (0.9 + rand() * 0.35), scale);
     dummy.updateMatrix();
     grassMatrices.push(dummy.matrix.clone());
     grassColors.push(grassTints[i % grassTints.length]);
@@ -1825,7 +1903,7 @@ export function createInteractiveMeadowGrass(
     if (getWaterPoolAt(wx, wz)) continue;
     const scale = 0.75 + rand() * 0.65;
     dummy.position.set(wx, isl.center.y + 0.48 + rand() * 0.22, wz);
-    dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+    dummy.rotation.set(rand() * 0.3, Math.sin(wx * 0.05) + 0.4, rand() * 0.3);
     dummy.scale.setScalar(scale);
     dummy.updateMatrix();
     flowerMatrices.push(dummy.matrix.clone());
@@ -1844,7 +1922,8 @@ export function createInteractiveMeadowGrass(
   grassMesh.instanceMatrix.needsUpdate = true;
   if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
   grassMesh.receiveShadow = true;
-  grassMesh.frustumCulled = false;
+  grassMesh.computeBoundingSphere();
+  grassMesh.frustumCulled = true;
   group.add(grassMesh);
 
   const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerMatrices.length);
@@ -1854,7 +1933,8 @@ export function createInteractiveMeadowGrass(
   }
   flowerMesh.instanceMatrix.needsUpdate = true;
   if (flowerMesh.instanceColor) flowerMesh.instanceColor.needsUpdate = true;
-  flowerMesh.frustumCulled = false;
+  flowerMesh.computeBoundingSphere();
+  flowerMesh.frustumCulled = true;
   group.add(flowerMesh);
 
   const update = (
@@ -1875,6 +1955,112 @@ export function createInteractiveMeadowGrass(
     grassMat.dispose();
     flowerGeo.dispose();
     flowerMat.dispose();
+  };
+
+  return { group, update, dispose };
+}
+
+/**
+ * Item #9 (Instancing + Culling): 1-draw-call InstancedMesh meadow pebbles/stones
+ * and floating luminous sky crystal shards with frustum culling.
+ */
+export function createInstancedWorldProps(
+  textures: ProceduralTextureLibrary,
+  isSoftwareGpu: boolean,
+  quality: 'high' | 'medium' | 'low',
+): { group: THREE.Group; update: (elapsed: number) => void; dispose: () => void } {
+  const group = new THREE.Group();
+  const pebbleCount = isSoftwareGpu ? 160 : quality === 'high' ? 360 : quality === 'medium' ? 220 : 100;
+  const shardCount = isSoftwareGpu ? 36 : quality === 'high' ? 72 : 42;
+
+  let seed = 8821;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const pebbleGeo = new THREE.DodecahedronGeometry(0.18, 1);
+  const pebbleMat = new THREE.MeshStandardMaterial({
+    color: '#cbd5e1',
+    map: textures.cliffRock.map,
+    normalMap: textures.cliffRock.normalMap,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughness: 0.82,
+  });
+
+  const dummy = new THREE.Object3D();
+  const nonAbyssal = WORLD_ISLANDS.filter((isl) => isl.theme !== 'abyssal');
+  const pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleCount);
+  let pIdx = 0;
+  for (let i = 0; i < pebbleCount; i++) {
+    const isl = i < pebbleCount * 0.45 ? nonAbyssal[0] : nonAbyssal[Math.floor(rand() * nonAbyssal.length)];
+    const minR = getPlazaRadius(isl) + 0.2;
+    const maxR = isl.radius - 0.8;
+    if (maxR <= minR) continue;
+    const ang = rand() * Math.PI * 2;
+    const rad = Math.sqrt(rand() * (maxR * maxR - minR * minR) + minR * minR);
+    const wx = isl.center.x + Math.cos(ang) * rad;
+    const wz = isl.center.z + Math.sin(ang) * rad;
+    dummy.position.set(wx, isl.center.y + 0.04, wz);
+    dummy.rotation.set(rand() * 0.6, rand() * Math.PI * 2, rand() * 0.6);
+    dummy.scale.set(0.7 + rand() * 1.1, 0.4 + rand() * 0.45, 0.7 + rand() * 1.1);
+    dummy.updateMatrix();
+    pebbleMesh.setMatrixAt(pIdx++, dummy.matrix);
+  }
+  pebbleMesh.count = pIdx;
+  pebbleMesh.instanceMatrix.needsUpdate = true;
+  pebbleMesh.receiveShadow = true;
+  pebbleMesh.computeBoundingSphere();
+  pebbleMesh.frustumCulled = true;
+  group.add(pebbleMesh);
+
+  const shardGeo = new THREE.OctahedronGeometry(0.32, 0);
+  const shardMat = new THREE.MeshStandardMaterial({
+    color: '#e0f2fe',
+    emissive: new THREE.Color('#7dd3fc'),
+    emissiveIntensity: 0.75,
+    roughness: 0.15,
+    metalness: 0.2,
+  });
+  const shardMesh = new THREE.InstancedMesh(shardGeo, shardMat, shardCount);
+  const shardBase: Array<{ x: number; y: number; z: number; s: number; phase: number }> = [];
+  for (let i = 0; i < shardCount; i++) {
+    const isl = WORLD_ISLANDS[i % WORLD_ISLANDS.length];
+    const ang = rand() * Math.PI * 2;
+    const rad = isl.radius + 4 + rand() * 18;
+    const bx = isl.center.x + Math.cos(ang) * rad;
+    const by = isl.center.y + 2.5 + rand() * 14;
+    const bz = isl.center.z + Math.sin(ang) * rad;
+    const s = 0.65 + rand() * 1.15;
+    shardBase.push({ x: bx, y: by, z: bz, s, phase: rand() * Math.PI * 2 });
+    dummy.position.set(bx, by, bz);
+    dummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
+    dummy.scale.set(s * 0.65, s * 1.8, s * 0.65);
+    dummy.updateMatrix();
+    shardMesh.setMatrixAt(i, dummy.matrix);
+  }
+  shardMesh.instanceMatrix.needsUpdate = true;
+  shardMesh.computeBoundingSphere();
+  shardMesh.frustumCulled = true;
+  group.add(shardMesh);
+
+  const update = (elapsed: number) => {
+    for (let i = 0; i < shardBase.length; i++) {
+      const sb = shardBase[i];
+      dummy.position.set(sb.x, sb.y + Math.sin(elapsed * 0.9 + sb.phase) * 0.85, sb.z);
+      dummy.rotation.set(0.2, elapsed * 0.45 + sb.phase, 0.15);
+      dummy.scale.set(sb.s * 0.65, sb.s * 1.8, sb.s * 0.65);
+      dummy.updateMatrix();
+      shardMesh.setMatrixAt(i, dummy.matrix);
+    }
+    shardMesh.instanceMatrix.needsUpdate = true;
+  };
+
+  const dispose = () => {
+    pebbleGeo.dispose();
+    pebbleMat.dispose();
+    shardGeo.dispose();
+    shardMat.dispose();
   };
 
   return { group, update, dispose };

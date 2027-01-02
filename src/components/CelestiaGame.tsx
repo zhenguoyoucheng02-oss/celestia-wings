@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Aperture,
   BookOpen,
   Compass,
   Eye,
@@ -119,6 +120,10 @@ export default function CelestiaGame() {
   const [showTouchPad, setShowTouchPad] = useState(false);
   const [proHud, setProHud] = useState(false);
   const [questExpanded, setQuestExpanded] = useState(false);
+  const [dofEnabled, setDofEnabled] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem('celestia_dof_enabled') !== 'false';
+  });
   const [nowTick, setNowTick] = useState(0);
 
   const castNonceRef = useRef(0);
@@ -478,6 +483,7 @@ export default function CelestiaGame() {
         wingStyle={gameState?.wingStyle ?? 'seraph-white'}
         skyMood={skyMood}
         quality={quality}
+        dofEnabled={dofEnabled}
         storyChapter={gameState?.storyChapter ?? 1}
         harmonizedShrines={gameState?.harmonizedShrines ?? []}
         paused={anyModalOpen}
@@ -786,6 +792,33 @@ export default function CelestiaGame() {
                   title="描画品質切替（高画質／標準／軽量）"
                 >
                   {QUALITY_PROFILES[quality].label}
+                </button>
+
+                <button
+                  id="btn-toggle-dof"
+                  type="button"
+                  onClick={() => {
+                    setDofEnabled((prev) => {
+                      const next = !prev;
+                      if (typeof window !== 'undefined') {
+                        window.localStorage.setItem('celestia_dof_enabled', String(next));
+                      }
+                      showToast(next ? '被写界深度（DoF）: オン' : '被写界深度（DoF）: オフ');
+                      return next;
+                    });
+                  }}
+                  className={`rounded-xl border px-2 py-2 text-[11px] font-bold transition ${
+                    dofEnabled
+                      ? 'border-sky-400/80 bg-sky-50/90 text-sky-900'
+                      : 'marble-panel text-slate-500 hover:bg-white'
+                  }`}
+                  title={`被写界深度（DoF）切替（現在: ${dofEnabled ? 'オン' : 'オフ'}）`}
+                  aria-label="被写界深度切替"
+                >
+                  <span className="flex items-center gap-1">
+                    <Aperture className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">DoF</span>
+                  </span>
                 </button>
 
                 <button

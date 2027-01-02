@@ -88,6 +88,7 @@ export interface HdriMoodConfig {
   readonly hemisphereFillIntensity: number;
   readonly pmremSigma: number;
   readonly gradeWarmth: number;
+  readonly sunDir: readonly number[];
 }
 
 export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Object.freeze({
@@ -104,6 +105,7 @@ export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Ob
     hemisphereFillIntensity: 0.22,
     pmremSigma: 0.03,
     gradeWarmth: 0.04,
+    sunDir: [0.42, 0.78, -0.46],
   }),
   dawn: Object.freeze({
     id: 'dawn',
@@ -118,6 +120,7 @@ export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Ob
     hemisphereFillIntensity: 0.18,
     pmremSigma: 0.03,
     gradeWarmth: 0.11,
+    sunDir: [0.68, 0.44, -0.58],
   }),
   twilight: Object.freeze({
     id: 'twilight',
@@ -132,6 +135,7 @@ export const HDRI_MOOD_CONFIGS: Readonly<Record<SkyMoodId, HdriMoodConfig>> = Ob
     hemisphereFillIntensity: 0.2,
     pmremSigma: 0.035,
     gradeWarmth: 0.06,
+    sunDir: [-0.62, 0.38, -0.68],
   }),
 });
 
@@ -183,6 +187,9 @@ export class CelestialHdriManager {
           vec3 col = y >= 0.0
             ? mix(uHorizon * 0.68, uZenith * 0.45, pow(clamp(y, 0.0, 1.0), 0.5))
             : mix(uHorizon * 0.52, uBounce * 0.30, clamp(-y * 1.6, 0.0, 1.0));
+          // Procedural celestial cloud-band scattering near horizon
+          float cloudBand = exp(-abs(y - 0.14) * 9.0) * (0.5 + 0.5 * sin(vDir.x * 7.0 + vDir.z * 5.0));
+          col += uHorizon * cloudBand * 0.22;
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -193,7 +200,7 @@ export class CelestialHdriManager {
     const sunGeo = new THREE.SphereGeometry(4.4, 16, 12);
     const sunMat = new THREE.MeshBasicMaterial({ color: sunColor, toneMapped: false });
     const sunDisc = new THREE.Mesh(sunGeo, sunMat);
-    sunDisc.position.set(22, 26, -16);
+    sunDisc.position.set(cfg.sunDir[0] * 36, cfg.sunDir[1] * 36, cfg.sunDir[2] * 36);
     envScene.add(sunDisc);
 
     const lobeColor = new THREE.Color(cfg.haloLobeHex).multiplyScalar(cfg.haloLobeRadiance);
@@ -226,15 +233,78 @@ export class CelestialHdriManager {
 }
 
 /**
- * Zelda-inspired Celestial Color Grading & Velocity Radial Motion Blur ShaderPass.
- * Combines warm sunlit highlights, cool azure shadow cohesion, gentle edge vignette,
- * and dynamic radial motion blur when flying/dashing at high speed.
+ * Item #11 (Depth of Field): Single-pass DepthTexture Golden-Angle DoF Shader.
+ * Keeps protagonist and nearby exploration crisp (uFocusDist ± 12m) while gently
+ * softening distant background islands/horizon without obscuring navigation.
+ */
+export const CelestialDofShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    tDepth: { value: null as THREE.Texture | null },
+    uNear: { value: 0.25 },
+    uFar: { value: 650.0 },
+    uFocusDist: { value: 8.5 },
+    uMaxBlur: { value: 0.0022 },
+    uAspect: { value: 1.6 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tDepth;
+    uniform float uNear;
+    uniform float uFar;
+    uniform float uFocusDist;
+    uniform float uMaxBlur;
+    uniform float uAspect;
+    varying vec2 vUv;
+
+    float readLinearDepth(vec2 uv) {
+      float z = texture2D(tDepth, uv).x;
+      float ndc = z * 2.0 - 1.0;
+      return (2.0 * uNear * uFar) / (uFar + uNear - ndc * (uFar - uNear));
+    }
+
+    void main() {
+      vec3 center = texture2D(tDiffuse, vUv).rgb;
+      float depth = readLinearDepth(vUv);
+      // Gentle CoC ramp starting 14m past hero focus distance
+      float coc = smoothstep(uFocusDist + 14.0, uFocusDist + 115.0, depth);
+      if (coc < 0.02) {
+        gl_FragColor = vec4(center, 1.0);
+        return;
+      }
+      float radius = coc * uMaxBlur;
+      vec2 asp = vec2(1.0 / max(0.5, uAspect), 1.0);
+      vec3 acc = center * 0.22;
+      // 6-tap golden-angle bokeh kernel
+      acc += texture2D(tDiffuse, vUv + vec2( 1.0,  0.0) * radius * asp).rgb * 0.13;
+      acc += texture2D(tDiffuse, vUv + vec2( 0.5,  0.866) * radius * asp).rgb * 0.13;
+      acc += texture2D(tDiffuse, vUv + vec2(-0.5,  0.866) * radius * asp).rgb * 0.13;
+      acc += texture2D(tDiffuse, vUv + vec2(-1.0,  0.0) * radius * asp).rgb * 0.13;
+      acc += texture2D(tDiffuse, vUv + vec2(-0.5, -0.866) * radius * asp).rgb * 0.13;
+      acc += texture2D(tDiffuse, vUv + vec2( 0.5, -0.866) * radius * asp).rgb * 0.13;
+      gl_FragColor = vec4(acc, 1.0);
+    }
+  `,
+};
+
+/**
+ * Item #12 (Color Grading) & Velocity Radial Motion Blur ShaderPass.
+ * Celestial white/gold/azure baseline with biome-adaptive atmospheric tinting,
+ * highlight roll-off protection against blowouts, and shadow toe lift.
  */
 export const CelestialGradeAndBlurShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     uWarmth: { value: 0.05 },
     uMotionBlur: { value: 0.0 },
+    uBiomeTint: { value: new THREE.Vector3(1.0, 1.0, 1.02) },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -247,6 +317,7 @@ export const CelestialGradeAndBlurShader = {
     uniform sampler2D tDiffuse;
     uniform float uWarmth;
     uniform float uMotionBlur;
+    uniform vec3 uBiomeTint;
     varying vec2 vUv;
 
     void main() {
@@ -266,13 +337,17 @@ export const CelestialGradeAndBlurShader = {
 
       // Filmic Split-Tone Color Grading: golden sunlit highs + luminous cool-azure shadows
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      vec3 shadowTint = vec3(0.95, 0.98, 1.04);
+      vec3 shadowTint = vec3(0.95, 0.98, 1.04) * mix(vec3(1.0), uBiomeTint, 0.55);
       vec3 highlightTint = vec3(1.0 + uWarmth, 1.0 + uWarmth * 0.45, 1.0 - uWarmth * 0.45);
       col *= mix(shadowTint, highlightTint, smoothstep(0.15, 0.85, luma));
 
       // Gentle saturation boost for painterly Zelda vibrancy
       vec3 gray = vec3(luma);
       col = mix(gray, col, 1.12);
+
+      // Soft highlight roll-off & shadow toe lift (prevents white blowout or crushed blacks)
+      col = col / (1.0 + max(vec3(0.0), col - vec3(0.88)) * 0.28);
+      col = max(col, vec3(0.012));
 
       // Soft atmospheric vignette framing
       float vig = smoothstep(0.96, 0.36, dist);
@@ -303,6 +378,7 @@ export function detectSoftwareRenderer(renderer: THREE.WebGLRenderer): boolean {
 export interface CelestialPostPipeline {
   composer: EffectComposer;
   bloomPass: UnrealBloomPass;
+  dofPass: ShaderPass;
   gradePass: ShaderPass;
   resize: (width: number, height: number) => void;
   dispose: () => void;
@@ -316,7 +392,12 @@ export function createPostProcessingPipeline(
   height: number,
   profile: QualityProfile,
 ): CelestialPostPipeline {
-  const composer = new EffectComposer(renderer);
+  const rt = new THREE.WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
+    type: THREE.HalfFloatType,
+    depthBuffer: true,
+    depthTexture: new THREE.DepthTexture(Math.max(1, width), Math.max(1, height), THREE.UnsignedIntType),
+  });
+  const composer = new EffectComposer(renderer, rt);
   const renderPass = new RenderPass(scene, camera);
   composer.addPass(renderPass);
 
@@ -331,6 +412,13 @@ export function createPostProcessingPipeline(
   bloomPass.enabled = profile.bloomEnabled;
   composer.addPass(bloomPass);
 
+  const dofPass = new ShaderPass(CelestialDofShader);
+  dofPass.uniforms.tDepth.value = rt.depthTexture;
+  dofPass.uniforms.uNear.value = camera.near;
+  dofPass.uniforms.uFar.value = camera.far;
+  dofPass.uniforms.uAspect.value = camera.aspect;
+  composer.addPass(dofPass);
+
   const gradePass = new ShaderPass(CelestialGradeAndBlurShader);
   composer.addPass(gradePass);
 
@@ -340,13 +428,17 @@ export function createPostProcessingPipeline(
   return {
     composer,
     bloomPass,
+    dofPass,
     gradePass,
     resize: (w: number, h: number) => {
       composer.setSize(w, h);
       bloomPass.resolution.set(Math.max(1, w * bloomScale), Math.max(1, h * bloomScale));
+      dofPass.uniforms.uAspect.value = w / Math.max(1, h);
     },
     dispose: () => {
       bloomPass.dispose();
+      rt.depthTexture?.dispose();
+      rt.dispose();
       composer.dispose();
     },
   };

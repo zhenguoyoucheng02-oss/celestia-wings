@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { WingStyle } from './progression';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { optimizeStaticGroup } from './meshOptimizer';
+import { applyFurShader, applySubsurfaceScattering } from './furShader';
 
 export type FacialExpression = 'serene' | 'focused' | 'joyful';
 
@@ -24,12 +25,18 @@ export interface HeroCharacterRig {
   rightLeg: THREE.Group;
   leftShin: THREE.Group;
   rightShin: THREE.Group;
+  /** Ankle pivots (heel-strike / toe-off roll). */
+  leftFoot: THREE.Group;
+  rightFoot: THREE.Group;
+  /** Lumbar spine pivot carrying chest, arms, head & wings (counter-rotates against pelvis). */
+  spine: THREE.Group;
   hairBack: THREE.Group;
   capePivot: THREE.Group;
   halo: THREE.Group;
   orbitProp?: THREE.Group;
   weaponMesh?: THREE.Group;
   shieldBubble: THREE.Mesh;
+  contactShadow: THREE.Mesh;
   setBlinking: (blinking: boolean) => void;
   setExpression: (expr: FacialExpression) => void;
 }
@@ -40,6 +47,7 @@ export interface PegasusRig {
   rightWing: THREE.Group;
   legs: THREE.Group[];
   tail: THREE.Group;
+  contactShadow: THREE.Mesh;
 }
 
 export type CharacterArchetype =
@@ -685,7 +693,20 @@ function buildArticulatedWing(options: {
     metalness: 0.04,
     emissive: new THREE.Color(isCorrupted ? tipColor : '#fff4d6'),
     emissiveMap: featherTex,
-    emissiveIntensity: isCorrupted ? 0.18 : 0.28,
+    emissiveIntensity: isCorrupted ? 0.14 : 0.18,
+  });
+  applyFurShader(primaryMat, {
+    groomDir: [side * 0.72, -0.55, -0.42],
+    strandScale: 38,
+    fuzzStrength: 0.32,
+    fuzzColor: isCorrupted ? tipColor : '#fff8e1',
+    lodNear: 18,
+    lodFar: 36,
+  });
+  applySubsurfaceScattering(primaryMat, {
+    color: isCorrupted ? '#c084fc' : '#fff0c2',
+    strength: 0.46,
+    wrap: 0.24,
   });
 
   const tipMat = new THREE.MeshStandardMaterial({
@@ -859,37 +880,74 @@ export function createHeroCharacter(options: {
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
+  // Lumbar spine pivot (waist) so the chest, arms, head & wings can counter-rotate
+  // against the pelvis (contrapposto, accel lean, breathing) independently of the legs.
+  const SPINE_PIVOT_Y = 1.08;
+  const spine = new THREE.Group();
+  spine.position.y = SPINE_PIVOT_Y;
+  spine.userData.keepDynamic = true;
+  const spineInner = new THREE.Group();
+  spineInner.position.y = -SPINE_PIVOT_Y;
+  spine.add(spineInner);
+  bodyGroup.add(spine);
+
   // Soft Zelda-style radial contact shadow grounding every character cleanly on marble & grass
   const contactShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(isBoss ? 1.1 : 0.68, 16),
+    new THREE.PlaneGeometry(isBoss ? 2.4 : 1.5, isBoss ? 2.4 : 1.5),
     new THREE.MeshBasicMaterial({
-      color: '#1e293b',
+      color: '#ffffff',
+      map: textures?.contactShadow ?? null,
       transparent: true,
-      opacity: 0.26,
+      opacity: textures?.contactShadow ? 0.78 : 0.24,
       depthWrite: false,
     }),
   );
   contactShadow.rotation.x = -Math.PI / 2;
   contactShadow.position.y = 0.03;
+  contactShadow.userData.keepDynamic = true;
   root.add(contactShadow);
 
-  // PBR Materials (using baked procedural normal/roughness maps when available)
+  // PBR Materials (using baked procedural Albedo + Normal + Roughness maps + SSS + Fur)
   const clothMat = new THREE.MeshStandardMaterial({
     color: cfg.robe,
-    roughness: 0.54,
+    map: textures?.royalCloth.map,
+    normalMap: textures?.royalCloth.normalMap ?? textures?.marble.normalMap,
+    normalScale: new THREE.Vector2(0.22, 0.22),
+    roughnessMap: textures?.royalCloth.roughnessMap,
+    roughness: 0.56,
     metalness: 0.05,
-    normalMap: textures?.marble.normalMap,
-    normalScale: new THREE.Vector2(0.14, 0.14),
     side: THREE.DoubleSide,
   });
 
   const accentClothMat = new THREE.MeshStandardMaterial({
     color: cfg.trim,
-    roughness: 0.44,
-    metalness: 0.14,
-    normalMap: textures?.marble.normalMap,
-    normalScale: new THREE.Vector2(0.18, 0.18),
+    map: textures?.royalCloth.map,
+    normalMap: textures?.royalCloth.normalMap ?? textures?.marble.normalMap,
+    normalScale: new THREE.Vector2(0.25, 0.25),
+    roughnessMap: textures?.royalCloth.roughnessMap,
+    roughness: 0.46,
+    metalness: 0.12,
     side: THREE.DoubleSide,
+  });
+  applySubsurfaceScattering(accentClothMat, {
+    color: isEnemy ? '#a855f7' : '#93c5fd',
+    strength: 0.28,
+    wrap: 0.18,
+  });
+
+  const furTrimMat = new THREE.MeshStandardMaterial({
+    color: isEnemy ? '#4c1d95' : '#f8fafc',
+    map: textures?.pegasusCoat.map,
+    roughness: 0.62,
+    metalness: 0.02,
+  });
+  applyFurShader(furTrimMat, {
+    groomDir: [0, -0.45, -0.89],
+    strandScale: 42,
+    fuzzStrength: 0.48,
+    fuzzColor: isEnemy ? '#c084fc' : '#ffffff',
+    lodNear: 18,
+    lodFar: 34,
   });
 
   const goldMat = new THREE.MeshStandardMaterial({
@@ -910,24 +968,34 @@ export function createHeroCharacter(options: {
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: cfg.skin,
+    map: textures?.skin.map,
+    normalMap: textures?.skin.normalMap,
+    normalScale: new THREE.Vector2(0.14, 0.14),
+    roughnessMap: textures?.skin.roughnessMap,
     roughness: 0.48,
     metalness: 0.02,
     emissive: new THREE.Color(isEnemy ? '#2e1d4a' : '#f48a72'),
-    emissiveIntensity: isEnemy ? 0.08 : 0.14,
+    emissiveIntensity: isEnemy ? 0.08 : 0.1,
+  });
+  applySubsurfaceScattering(skinMat, {
+    color: isEnemy ? '#a855f7' : '#ffcab0',
+    strength: 0.34,
+    wrap: 0.24,
   });
 
   const bootMat = new THREE.MeshStandardMaterial({
     color: isEnemy ? '#1c152e' : '#f1ede4',
+    map: textures?.royalCloth.map,
     roughness: 0.38,
     metalness: 0.22,
   });
 
   // ===== 1. ARTICULATED 2-SEGMENT LEGS (HIP + KNEE) & WINGED BOOTS =====
-  const buildLeg = (side: -1 | 1): { hip: THREE.Group; shin: THREE.Group } => {
+  const buildLeg = (side: -1 | 1): { hip: THREE.Group; shin: THREE.Group; ankle: THREE.Group } => {
     const hip = new THREE.Group();
     hip.position.set(side * 0.13, 0.94, 0);
 
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.3, 6, 10), clothMat);
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.3, 8, 14), clothMat);
     thigh.position.y = -0.21;
     thigh.castShadow = true;
     hip.add(thigh);
@@ -937,24 +1005,37 @@ export function createHeroCharacter(options: {
     shin.position.set(0, -0.42, 0);
     shin.userData.keepDynamic = true;
 
-    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.076, 10, 8), goldMat);
+    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.076, 12, 10), goldMat);
     knee.position.set(0, 0, 0.025);
     shin.add(knee);
 
-    const kneeCrest = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.11, 4), goldMat);
+    const kneeCrest = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.11, 6), goldMat);
     kneeCrest.position.set(0, 0.02, 0.075);
     kneeCrest.rotation.x = 0.25;
     shin.add(kneeCrest);
 
-    const greave = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.056, 0.42, 10), bootMat);
+    const greave = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.056, 0.42, 14), bootMat);
     greave.position.y = -0.2;
     greave.castShadow = true;
     shin.add(greave);
 
+    // Articulated Ankle pivot (heel-strike → flat stance → toe-off roll)
+    const ankle = new THREE.Group();
+    ankle.position.set(0, -0.43, 0);
+    ankle.userData.keepDynamic = true;
     const bootFoot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 0.24), bootMat);
-    bootFoot.position.set(0, -0.46, 0.05);
+    bootFoot.position.set(0, -0.03, 0.05);
     bootFoot.castShadow = true;
-    shin.add(bootFoot);
+    ankle.add(bootFoot);
+    const toeCap = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 6), bootMat);
+    toeCap.scale.set(1, 0.72, 1.1);
+    toeCap.position.set(0, -0.035, 0.17);
+    ankle.add(toeCap);
+    const ankleCuff = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.014, 6, 14), goldMat);
+    ankleCuff.rotation.x = Math.PI / 2;
+    ankleCuff.position.y = 0.03;
+    ankle.add(ankleCuff);
+    shin.add(ankle);
 
     const bootWing = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.18, 4), goldMat);
     bootWing.position.set(side * 0.08, -0.36, -0.04);
@@ -963,7 +1044,7 @@ export function createHeroCharacter(options: {
     shin.add(bootWing);
 
     hip.add(shin);
-    return { hip, shin };
+    return { hip, shin, ankle };
   };
 
   const leftLegBuilt = buildLeg(-1);
@@ -972,35 +1053,37 @@ export function createHeroCharacter(options: {
   const rightLeg = rightLegBuilt.hip;
   const leftShin = leftLegBuilt.shin;
   const rightShin = rightLegBuilt.shin;
+  const leftFoot = leftLegBuilt.ankle;
+  const rightFoot = rightLegBuilt.ankle;
   bodyGroup.add(leftLeg, rightLeg);
 
   // ===== 2. SCULPTED TORSO, BREASTPLATE, BELT & LAYERED SPLIT-SKIRT =====
-  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.22, 12), clothMat);
+  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.22, 18), clothMat);
   pelvis.position.y = 0.96;
   bodyGroup.add(pelvis);
 
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.24, 12), clothMat);
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.24, 18), clothMat);
   waist.position.y = 1.15;
   waist.castShadow = true;
-  bodyGroup.add(waist);
+  spineInner.add(waist);
 
-  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.32, 14), clothMat);
+  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.32, 20), clothMat);
   chest.scale.set(1.08, 1, 0.78);
   chest.position.y = 1.38;
   chest.castShadow = true;
-  bodyGroup.add(chest);
+  spineInner.add(chest);
 
-  // Sculpted Golden Breastplate & Collar Mantle
-  const cuirass = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.17, 0.24, 14), goldMat);
+  // Sculpted Golden Breastplate & Fur-Trimmed Collar Mantle
+  const cuirass = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.17, 0.24, 20), goldMat);
   cuirass.scale.set(1.08, 1, 0.8);
   cuirass.position.y = 1.42;
-  bodyGroup.add(cuirass);
+  spineInner.add(cuirass);
 
-  const collarMantle = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.036, 8, 18), accentClothMat);
+  const collarMantle = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.042, 12, 24), furTrimMat);
   collarMantle.rotation.x = Math.PI / 2;
   collarMantle.scale.set(1.18, 0.92, 1);
   collarMantle.position.y = 1.54;
-  bodyGroup.add(collarMantle);
+  spineInner.add(collarMantle);
 
   // Chest Celestial Gem Emblem
   const gemMat = new THREE.MeshStandardMaterial({
@@ -1013,7 +1096,7 @@ export function createHeroCharacter(options: {
   const chestGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.068, 0), gemMat);
   chestGem.position.set(0, 1.44, 0.18);
   chestGem.scale.set(0.9, 1.25, 0.6);
-  bodyGroup.add(chestGem);
+  spineInner.add(chestGem);
 
   // Ornate Golden Waist Belt + Hanging Tabard Sash
   const belt = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.032, 8, 20), goldMat);
@@ -1082,7 +1165,7 @@ export function createHeroCharacter(options: {
   const capeClasp = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 0.05), goldMat);
   capeClasp.position.set(0, -0.02, 0.01);
   capePivot.add(capeClasp);
-  bodyGroup.add(capePivot);
+  spineInner.add(capePivot);
 
   // Layered Zelda Royal Winged Pauldrons (Dual Scalloped Plates + Engraved Ridge)
   for (const side of [-1, 1]) {
@@ -1094,7 +1177,7 @@ export function createHeroCharacter(options: {
     outerPlate.rotation.z = -side * 0.48;
     outerPlate.scale.set(1.24, 0.8, 1.12);
     outerPlate.castShadow = true;
-    bodyGroup.add(outerPlate);
+    spineInner.add(outerPlate);
 
     const lowerPlate = new THREE.Mesh(
       new THREE.SphereGeometry(0.102, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.52),
@@ -1103,13 +1186,13 @@ export function createHeroCharacter(options: {
     lowerPlate.position.set(side * 0.31, 1.43, 0);
     lowerPlate.rotation.z = -side * 0.62;
     lowerPlate.scale.set(1.18, 0.72, 1.05);
-    bodyGroup.add(lowerPlate);
+    spineInner.add(lowerPlate);
 
     const crestFin = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.19, 4), goldMat);
     crestFin.position.set(side * 0.32, 1.56, -0.06);
     crestFin.rotation.z = -side * 0.75;
     crestFin.rotation.x = -0.35;
-    bodyGroup.add(crestFin);
+    spineInner.add(crestFin);
   }
 
   // ===== 3. ARTICULATED 2-SEGMENT ARMS (SHOULDER + ELBOW), SLEEVES & GAUNTLETS =====
@@ -1152,16 +1235,16 @@ export function createHeroCharacter(options: {
   const rightForearm = rightArmBuilt.forearm;
   leftArm.rotation.z = 0.14;
   rightArm.rotation.z = -0.14;
-  bodyGroup.add(leftArm, rightArm);
+  spineInner.add(leftArm, rightArm);
 
   // ===== 4. 3D VERTEX-SCULPTED ZELDA HEAD, PAINTED FACE, EXPRESSIONS & CURVED HAIR =====
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.074, 0.16, 12), skinMat);
   neck.position.y = 1.605;
-  bodyGroup.add(neck);
+  spineInner.add(neck);
 
   const headGroup = new THREE.Group();
   headGroup.position.y = 1.8;
-  bodyGroup.add(headGroup);
+  spineInner.add(headGroup);
 
   const faceRes: 256 | 512 = isEnemy && !isBoss ? 256 : 512;
   const expressionTexMap: Partial<Record<FacialExpression, THREE.CanvasTexture>> = {
@@ -1173,7 +1256,12 @@ export function createHeroCharacter(options: {
     roughness: 0.44,
     metalness: 0.02,
     emissive: new THREE.Color(isEnemy ? '#281840' : '#f7a58c'),
-    emissiveIntensity: isEnemy ? 0.06 : 0.1,
+    emissiveIntensity: isEnemy ? 0.06 : 0.08,
+  });
+  applySubsurfaceScattering(faceMat, {
+    color: isEnemy ? '#a855f7' : '#ffcab0',
+    strength: 0.26,
+    wrap: 0.2,
   });
   let currentlyBlinking = false;
   let currentExpr: FacialExpression = 'serene';
@@ -1204,9 +1292,29 @@ export function createHeroCharacter(options: {
   headMesh.castShadow = true;
   headGroup.add(headMesh);
 
+  // Item #6 (Catchlights): Glossy 3D corneal domes catching real-time HDRI & sun specular glints
+  const corneaMat = new THREE.MeshPhysicalMaterial({
+    color: '#ffffff',
+    roughness: 0.03,
+    metalness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+  const corneaGeo = new THREE.SphereGeometry(0.024, 12, 10);
+  for (const side of [-1, 1]) {
+    const cornea = new THREE.Mesh(corneaGeo, corneaMat);
+    cornea.position.set(side * 0.068, 0.008, 0.146);
+    cornea.scale.set(1.05, 0.92, 0.55);
+    cornea.userData.keepDynamic = true;
+    headGroup.add(cornea);
+  }
+
   // Delicate Zelda-style angelic ears positioned at anatomical eye-to-nose height
   for (const side of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.021, 0.088, 6), skinMat);
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.021, 0.088, 10), skinMat);
     ear.position.set(side * 0.168, -0.032, -0.01);
     ear.rotation.z = -side * 1.15;
     ear.rotation.y = side * 0.24;
@@ -1337,7 +1445,7 @@ export function createHeroCharacter(options: {
   // ===== 5. ORNATE DOUBLE-RING HALO =====
   const halo = buildOrnateHalo(cfg.halo, isBoss);
   halo.position.y = 2.26;
-  bodyGroup.add(halo);
+  spineInner.add(halo);
 
   // ===== 6. ARTICULATED 2-SEGMENT FOLDING SSS WINGS =====
   const wingScale = isBoss ? 1.32 : archetype === 'seraphiel' ? 1.15 : 1.0;
@@ -1363,7 +1471,7 @@ export function createHeroCharacter(options: {
   const rightOuterWing = rightWingBuilt.outerWing;
   leftWing.position.set(-0.15, 1.46, -0.18);
   rightWing.position.set(0.15, 1.46, -0.18);
-  bodyGroup.add(leftWing, rightWing);
+  spineInner.add(leftWing, rightWing);
 
   // Extra lower wing pair for 4-Winged Archangel Seraphiel & 6-Winged Boss Noctis!
   let lowerLeftWing: THREE.Group | undefined;
@@ -1389,7 +1497,7 @@ export function createHeroCharacter(options: {
     lowerRightWing.position.set(0.14, 1.18, -0.2);
     lowerLeftWing.rotation.z = 0.45;
     lowerRightWing.rotation.z = -0.45;
-    bodyGroup.add(lowerLeftWing, lowerRightWing);
+    spineInner.add(lowerLeftWing, lowerRightWing);
   }
   if (isBoss) {
     const topL = buildArticulatedWing({
@@ -1412,7 +1520,7 @@ export function createHeroCharacter(options: {
     topR.position.set(0.14, 1.72, -0.22);
     topL.rotation.z = -0.35;
     topR.rotation.z = 0.35;
-    bodyGroup.add(topL, topR);
+    spineInner.add(topL, topR);
   }
 
   // ===== 7. SIGNATURE WEAPONS & ORBITING PROPS (Zelda Champion Style!) =====
@@ -1432,7 +1540,7 @@ export function createHeroCharacter(options: {
     spear.add(guard);
     spear.position.set(0.06, 1.32, -0.26);
     spear.rotation.z = -0.58;
-    bodyGroup.add(spear);
+    spineInner.add(spear);
   } else if (archetype === 'seraphiel' || isEnemy) {
     const sword = new THREE.Group();
     const blade = new THREE.Mesh(
@@ -1479,7 +1587,7 @@ export function createHeroCharacter(options: {
     pages.position.z = 0.03;
     tome.add(coverL, coverR, pages);
     orbitProp.add(tome);
-    bodyGroup.add(orbitProp);
+    spineInner.add(orbitProp);
   } else if (archetype === 'caelia') {
     orbitProp = new THREE.Group();
     orbitProp.position.set(0, 1.35, 0);
@@ -1488,7 +1596,7 @@ export function createHeroCharacter(options: {
       ring.rotation.set(i * 0.6, i * 0.9, 0);
       orbitProp.add(ring);
     }
-    bodyGroup.add(orbitProp);
+    spineInner.add(orbitProp);
   }
 
   // Shield Aura Bubble
@@ -1522,6 +1630,9 @@ export function createHeroCharacter(options: {
     rightLeg,
     leftShin,
     rightShin,
+    leftFoot,
+    rightFoot,
+    spine,
     weaponMesh,
     hairBack,
     capePivot,
@@ -1532,7 +1643,10 @@ export function createHeroCharacter(options: {
     if (node) node.userData.keepDynamic = true;
   }
   optimizeStaticGroup(bodyGroup);
+  optimizeStaticGroup(spineInner);
   optimizeStaticGroup(headGroup);
+  optimizeStaticGroup(leftFoot);
+  optimizeStaticGroup(rightFoot);
   optimizeStaticGroup(leftLeg);
   optimizeStaticGroup(rightLeg);
   optimizeStaticGroup(leftShin);
@@ -1565,12 +1679,16 @@ export function createHeroCharacter(options: {
     rightLeg,
     leftShin,
     rightShin,
+    leftFoot,
+    rightFoot,
+    spine,
     hairBack,
     capePivot,
     halo,
     orbitProp,
     weaponMesh,
     shieldBubble,
+    contactShadow,
     setBlinking,
     setExpression,
   };
@@ -1578,17 +1696,29 @@ export function createHeroCharacter(options: {
 
 /**
  * Anatomically sculpted Winged Pegasus with barrel chest, arched neck,
- * tapered muzzle/ears, flowing golden mane/tail, 4 articulated galloping legs,
- * and sweeping multi-layered feathered wings (inspired by photo-4).
+ * tapered muzzle/ears, 3D catchlight eyes, flowing golden mane/tail,
+ * groomed fur coat shader, 4 articulated galloping legs, and feathered wings.
  */
 export function createSculptedPegasus(textures?: ProceduralTextureLibrary): PegasusRig {
   const root = new THREE.Group();
   const coatMat = new THREE.MeshStandardMaterial({
     color: '#fffefa',
-    roughness: 0.28,
-    metalness: 0.06,
+    map: textures?.pegasusCoat.map,
+    normalMap: textures?.pegasusCoat.normalMap,
+    normalScale: new THREE.Vector2(0.24, 0.24),
+    roughnessMap: textures?.pegasusCoat.roughnessMap,
+    roughness: 0.34,
+    metalness: 0.04,
     emissive: new THREE.Color('#fffbeb'),
-    emissiveIntensity: 0.14,
+    emissiveIntensity: 0.1,
+  });
+  applyFurShader(coatMat, {
+    groomDir: [0, -0.32, -0.95],
+    strandScale: 32,
+    fuzzStrength: 0.42,
+    fuzzColor: '#fffbeb',
+    lodNear: 22,
+    lodFar: 42,
   });
   const goldMat = new THREE.MeshStandardMaterial({
     color: '#f2c95a',
@@ -1599,41 +1729,74 @@ export function createSculptedPegasus(textures?: ProceduralTextureLibrary): Pega
     emissiveIntensity: 0.22,
   });
 
-  // Barrel chest & sculpted hindquarters
-  const barrel = new THREE.Mesh(new THREE.CapsuleGeometry(0.54, 1.35, 10, 16), coatMat);
+  // Soft radial contact shadow under Pegasus
+  const contactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.2, 3.8),
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      map: textures?.contactShadow ?? null,
+      transparent: true,
+      opacity: textures?.contactShadow ? 0.72 : 0.22,
+      depthWrite: false,
+    }),
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = -1.32;
+  root.add(contactShadow);
+
+  // Subdivided Barrel chest & sculpted hindquarters
+  const barrel = new THREE.Mesh(new THREE.CapsuleGeometry(0.54, 1.35, 14, 24), coatMat);
   barrel.rotation.x = Math.PI / 2;
   barrel.scale.set(0.92, 1, 1.05);
   barrel.castShadow = true;
   root.add(barrel);
 
   // Arched muscular neck
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.42, 1.25, 12), coatMat);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.42, 1.25, 18), coatMat);
   neck.position.set(0, 0.72, 0.95);
   neck.rotation.x = 0.42;
   neck.castShadow = true;
   root.add(neck);
 
-  // Sculpted equine head & tapered muzzle + ears
+  // Sculpted equine head & tapered muzzle + ears + 3D catchlight eyes
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 1.28, 1.38);
   headGroup.rotation.x = 0.28;
-  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), coatMat);
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.26, 18, 14), coatMat);
   headGroup.add(cranium);
-  const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.2, 0.62, 10), coatMat);
+  const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.2, 0.62, 14), coatMat);
   muzzle.rotation.x = Math.PI / 2;
   muzzle.position.set(0, -0.04, 0.34);
   headGroup.add(muzzle);
+
+  const eqEyeMat = new THREE.MeshPhysicalMaterial({
+    color: '#0f172a',
+    roughness: 0.04,
+    metalness: 0.1,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+  });
+  const catchlightMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
   for (const side of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.22, 5), coatMat);
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.22, 8), coatMat);
     ear.position.set(side * 0.14, 0.24, -0.05);
     ear.rotation.z = -side * 0.2;
     headGroup.add(ear);
+
+    const eyeBall = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), eqEyeMat);
+    eyeBall.position.set(side * 0.165, 0.05, 0.14);
+    eyeBall.scale.set(0.75, 1.0, 1.05);
+    headGroup.add(eyeBall);
+
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 6), catchlightMat);
+    glint.position.set(side * 0.195, 0.068, 0.17);
+    headGroup.add(glint);
   }
   root.add(headGroup);
 
   // Flowing golden mane
   for (let i = 0; i < 6; i++) {
-    const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.52, 5), goldMat);
+    const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.52, 8), goldMat);
     tuft.position.set(0, 1.25 - i * 0.16, 1.15 - i * 0.14);
     tuft.rotation.x = -0.8;
     root.add(tuft);
@@ -1643,7 +1806,7 @@ export function createSculptedPegasus(textures?: ProceduralTextureLibrary): Pega
   const tail = new THREE.Group();
   tail.position.set(0, 0.18, -1.05);
   for (let i = 0; i < 3; i++) {
-    const ribbon = new THREE.Mesh(new THREE.ConeGeometry(0.14 - i * 0.03, 1.35, 6), goldMat);
+    const ribbon = new THREE.Mesh(new THREE.ConeGeometry(0.14 - i * 0.03, 1.35, 8), goldMat);
     ribbon.position.set((i - 1) * 0.07, -0.5, -0.45);
     ribbon.rotation.x = 1.95;
     tail.add(ribbon);
@@ -1661,14 +1824,14 @@ export function createSculptedPegasus(textures?: ProceduralTextureLibrary): Pega
   for (const lc of legCoords) {
     const legPivot = new THREE.Group();
     legPivot.position.set(lc.x, -0.24, lc.z);
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.62, 8), coatMat);
+    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.62, 12), coatMat);
     upper.position.y = -0.3;
     legPivot.add(upper);
-    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.055, 0.56, 8), coatMat);
+    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.055, 0.56, 12), coatMat);
     lower.position.set(0, -0.82, 0.08);
     lower.rotation.x = -0.25;
     legPivot.add(lower);
-    const hoof = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.12, 8), goldMat);
+    const hoof = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.12, 12), goldMat);
     hoof.position.set(0, -1.12, 0.14);
     legPivot.add(hoof);
     root.add(legPivot);
@@ -1695,5 +1858,5 @@ export function createSculptedPegasus(textures?: ProceduralTextureLibrary): Pega
   root.add(leftWing, rightWing);
   root.scale.setScalar(1.3);
 
-  return { root, leftWing, rightWing, legs, tail };
+  return { root, leftWing, rightWing, legs, tail, contactShadow };
 }

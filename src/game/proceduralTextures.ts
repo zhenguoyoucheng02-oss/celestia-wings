@@ -13,9 +13,15 @@ export interface ProceduralTextureLibrary {
   readonly stoneMasonry: PbrTextureSet;
   readonly cliffRock: PbrTextureSet;
   readonly meadowGrass: PbrTextureSet;
+  readonly skin: PbrTextureSet;
+  readonly royalCloth: PbrTextureSet;
+  readonly treeBark: PbrTextureSet;
+  readonly foliage: PbrTextureSet;
+  readonly pegasusCoat: PbrTextureSet;
   readonly waterfall: THREE.CanvasTexture;
   readonly waterNormal: THREE.CanvasTexture;
   readonly featherAlpha: THREE.CanvasTexture;
+  readonly contactShadow: THREE.CanvasTexture;
   readonly dispose: () => void;
 }
 
@@ -377,6 +383,106 @@ export function createProceduralTextureLibrary(
   featherAlpha.colorSpace = THREE.SRGBColorSpace;
   disposable.push(featherAlpha);
 
+  // 9. Character Skin Albedo (Warm subsurface micro-pores & subtle specular variation, tinted by material color)
+  const skin = track(
+    buildPbrSet(Math.min(128, resolution), 2, 2, 0.55, anisotropy, (u, v) => {
+      const fine = fbmTileable(u, v, 14, 2, 223);
+      const blush = fbmTileable(u, v, 4, 2, 227);
+      const base = 242 + (fine - 0.5) * 14 + (blush - 0.5) * 10;
+      return {
+        r: Math.min(255, base + 4),
+        g: Math.min(255, base - 3 + blush * 4),
+        b: Math.min(255, base - 6),
+        h: fine * 0.25,
+        rough: 0.44 + fine * 0.14,
+      };
+    }),
+  );
+
+  // 10. Woven Royal Cloth / Cape Albedo (Fine linen/silk cross-weave + subtle brocade diamond)
+  const royalCloth = track(
+    buildPbrSet(Math.min(128, resolution), 3, 3, 0.9, anisotropy, (u, v) => {
+      const warp = Math.sin(u * Math.PI * 24) * 0.5 + 0.5;
+      const weft = Math.sin(v * Math.PI * 24) * 0.5 + 0.5;
+      const weave = (warp + weft) * 0.5;
+      const brocade = Math.sin((u + v) * Math.PI * 6) * Math.sin((u - v) * Math.PI * 6);
+      const lum = 232 + weave * 18 + Math.max(0, brocade) * 12;
+      return {
+        r: lum,
+        g: lum,
+        b: Math.min(255, lum + 3),
+        h: weave * 0.4 + Math.max(0, brocade) * 0.25,
+        rough: 0.58 - weave * 0.12,
+      };
+    }),
+  );
+
+  // 11. Organic Furrowed Tree Bark Albedo & Normal
+  const treeBark = track(
+    buildPbrSet(resolution, 2, 3, 2.4, anisotropy, (u, v) => {
+      const n = fbmTileable(u, v, 8, 3, 233);
+      const ridge = Math.sin((u * 10 + n * 1.8) * Math.PI * 2) * 0.5 + 0.5;
+      const fissure = Math.pow(ridge, 1.4);
+      const barkR = 72 + fissure * 46 + n * 16;
+      const barkG = 52 + fissure * 34 + n * 12;
+      const barkB = 38 + fissure * 22 + n * 8;
+      return {
+        r: barkR,
+        g: barkG,
+        b: barkB,
+        h: fissure * 0.8 + n * 0.25,
+        rough: 0.82 - fissure * 0.14,
+      };
+    }),
+  );
+
+  // 12. Sunlit Foliage Leaf Cluster Albedo (Dappled olive/emerald leaf veins, neutral-bright for material tint)
+  const foliage = track(
+    buildPbrSet(Math.min(128, resolution), 2, 2, 1.4, anisotropy, (u, v) => {
+      const cluster = fbmTileable(u, v, 8, 3, 241);
+      const vein = Math.abs(Math.sin((u * 6 + v * 6 + cluster * 1.6) * Math.PI));
+      const leaf = 205 + cluster * 42 + (1 - vein) * 14;
+      return {
+        r: leaf - 10,
+        g: Math.min(255, leaf + 6),
+        b: leaf - 16,
+        h: cluster * 0.6 + (1 - vein) * 0.2,
+        rough: 0.52 + (1 - cluster) * 0.2,
+      };
+    }),
+  );
+
+  // 13. Pearlescent Dappled Pegasus Coat Albedo (Directional silky hair grain + soft dapples)
+  const pegasusCoat = track(
+    buildPbrSet(Math.min(128, resolution), 2, 2, 0.8, anisotropy, (u, v) => {
+      const grain = fbmTileable(u * 2.5, v, 10, 2, 251);
+      const dapple = fbmTileable(u, v, 5, 2, 257);
+      const base = 236 + dapple * 16 + (grain - 0.5) * 10;
+      return {
+        r: Math.min(255, base + 2),
+        g: Math.min(255, base),
+        b: Math.min(255, base + 4),
+        h: grain * 0.45,
+        rough: 0.34 + (1 - grain) * 0.18,
+      };
+    }),
+  );
+
+  // 14. Soft Radial Grounded Contact Shadow Sprite (Feet / Objects)
+  const csCanvas = document.createElement('canvas');
+  csCanvas.width = 64;
+  csCanvas.height = 64;
+  const csCtx = csCanvas.getContext('2d')!;
+  const csg = csCtx.createRadialGradient(32, 32, 3, 32, 32, 30);
+  csg.addColorStop(0, 'rgba(14, 24, 48, 0.52)');
+  csg.addColorStop(0.55, 'rgba(18, 30, 58, 0.24)');
+  csg.addColorStop(1, 'rgba(18, 30, 58, 0)');
+  csCtx.fillStyle = csg;
+  csCtx.fillRect(0, 0, 64, 64);
+  const contactShadow = new THREE.CanvasTexture(csCanvas);
+  contactShadow.colorSpace = THREE.SRGBColorSpace;
+  disposable.push(contactShadow);
+
   return {
     marble,
     plazaTile,
@@ -384,9 +490,15 @@ export function createProceduralTextureLibrary(
     stoneMasonry,
     cliffRock,
     meadowGrass,
+    skin,
+    royalCloth,
+    treeBark,
+    foliage,
+    pegasusCoat,
     waterfall,
     waterNormal,
     featherAlpha,
+    contactShadow,
     dispose: () => {
       for (const t of disposable) t.dispose();
     },

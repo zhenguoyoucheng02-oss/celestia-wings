@@ -15,6 +15,7 @@ import {
   buildIslandMesh,
   createDistantHorizonIslands,
   createDoveFlock,
+  createInstancedWorldProps,
   createInteractiveMeadowGrass,
   createLayeredCloudSystem,
   createRainbowArc,
@@ -25,6 +26,7 @@ import {
   createVolumetricSunbeams,
   getPlazaRadius,
   getSurfaceHeightAt,
+  WORLD_TREES,
   WORLD_WATER_POOLS,
 } from '@/game/worldGeometry';
 import {
@@ -43,6 +45,14 @@ import {
   stepSpring,
   type LocomotionMode,
 } from '@/game/characterPhysics';
+import {
+  computeBiomechanicalLayer,
+  computeHeroFraming,
+  createBiomechanicsLayer,
+  resolveCameraOcclusion,
+  type OcclusionSphere,
+} from '@/game/biomechanics';
+import { SHARED_SUN_DIR } from '@/game/furShader';
 import { createProceduralTextureLibrary } from '@/game/proceduralTextures';
 import {
   classifyCastElement,
@@ -138,6 +148,7 @@ interface Props {
   wingStyle: WingStyle;
   skyMood: SkyMoodId;
   quality: GraphicsQuality;
+  dofEnabled?: boolean;
   storyChapter: number;
   harmonizedShrines: readonly string[];
   paused: boolean;
@@ -198,6 +209,7 @@ export default function CelestiaWorldCanvas({
   wingStyle,
   skyMood,
   quality,
+  dofEnabled = true,
   storyChapter,
   harmonizedShrines,
   paused,
@@ -220,6 +232,7 @@ export default function CelestiaWorldCanvas({
 
   const modeRef = useRef(mode);
   const skyMoodRef = useRef<SkyMoodId>(skyMood);
+  const dofEnabledRef = useRef(dofEnabled);
   const storyChapterRef = useRef(storyChapter);
   const harmonizedShrinesRef = useRef<readonly string[]>(harmonizedShrines);
   const pausedRef = useRef(paused);
@@ -244,6 +257,9 @@ export default function CelestiaWorldCanvas({
   useEffect(() => {
     skyMoodRef.current = skyMood;
   }, [skyMood]);
+  useEffect(() => {
+    dofEnabledRef.current = dofEnabled;
+  }, [dofEnabled]);
   useEffect(() => {
     storyChapterRef.current = storyChapter;
   }, [storyChapter]);
@@ -358,8 +374,9 @@ export default function CelestiaWorldCanvas({
       sunLight.shadow.camera.right = d;
       sunLight.shadow.camera.top = d;
       sunLight.shadow.camera.bottom = -d;
-      sunLight.shadow.bias = -0.0005;
-      sunLight.shadow.normalBias = 0.04;
+      sunLight.shadow.bias = -0.0004;
+      sunLight.shadow.normalBias = 0.03;
+      sunLight.shadow.radius = 2.6;
     }
     scene.add(sunLight);
     scene.add(sunLight.target);
@@ -463,6 +480,14 @@ export default function CelestiaWorldCanvas({
     scene.add(createDistantHorizonIslands());
     const meadowGrass = createInteractiveMeadowGrass(isSoftwareGpu, quality);
     scene.add(meadowGrass.group);
+    const instancedProps = createInstancedWorldProps(textures, isSoftwareGpu, quality);
+    scene.add(instancedProps.group);
+    const occlusionSpheres: OcclusionSphere[] = WORLD_TREES.map((t) => ({
+      x: t.x,
+      y: t.y + 3.4,
+      z: t.z,
+      r: 1.9,
+    }));
     const interactions = createWorldInteractionSystem();
     scene.add(interactions.group);
     let playerInSteam = false;
@@ -636,6 +661,10 @@ export default function CelestiaWorldCanvas({
     const camLeadYSpring = createSpringState(0);
     const camLeadZSpring = createSpringState(0);
     let camShakeTimer = 0;
+    const bioLayer = createBiomechanicsLayer();
+    let prevHorizSpeed = 0;
+    let idleTime = 0;
+    let landImpact = 0;
     playerRig.root.position.copy(playerPos);
     scene.add(playerRig.root);
 
@@ -1087,6 +1116,7 @@ export default function CelestiaWorldCanvas({
     let cameraPitch = 0.04;
     let cameraDist = 8.4;
     let targetCameraDist = 8.4;
+    let snapCameraOnPlay = true;
     let photoFrozen = false;
     let isDraggingCamera = false;
     let lastPointerX = 0;
@@ -1318,6 +1348,27 @@ export default function CelestiaWorldCanvas({
           nearestTheme = isl.theme;
         }
       }
+      SHARED_SUN_DIR.value.set(hdriCfg.sunDir[0], hdriCfg.sunDir[1], hdriCfg.sunDir[2]).normalize();
+      sunLight.position.set(
+        playerPos.x + SHARED_SUN_DIR.value.x * 75,
+        playerPos.y + SHARED_SUN_DIR.value.y * 75,
+        playerPos.z + SHARED_SUN_DIR.value.z * 75,
+      );
+      sunLight.target.position.copy(playerPos);
+      if (post) {
+        post.dofPass.enabled = dofEnabledRef.current;
+        post.dofPass.uniforms.uFocusDist.value = cameraDist;
+        const bt = post.gradePass.uniforms.uBiomeTint.value as THREE.Vector3;
+        if (nearestTheme === 'abyssal' && nearestDistSq < 1900) {
+          bt.lerp(new THREE.Vector3(0.92, 0.88, 1.12), dt * 2.5);
+        } else if (nearestTheme === 'rainbow' && nearestDistSq < 1900) {
+          bt.lerp(new THREE.Vector3(1.04, 0.98, 1.05), dt * 2.5);
+        } else if (nearestTheme === 'starlight' && nearestDistSq < 1900) {
+          bt.lerp(new THREE.Vector3(0.94, 0.98, 1.08), dt * 2.5);
+        } else {
+          bt.lerp(new THREE.Vector3(1.0, 1.0, 1.02), dt * 2.5);
+        }
+      }
       if (nearestTheme === 'abyssal' && nearestDistSq < 1900) {
         targetFogColor.lerp(abyssFogCol, 0.48);
         targetSunColor.lerp(abyssSunCol, 0.35);
@@ -1366,6 +1417,7 @@ export default function CelestiaWorldCanvas({
       }
       for (const c of allCrystals) c.rotation.y += dt * 0.55;
       cloudSystem.update(elapsed, camera.position, targetHorizonColor);
+      instancedProps.update(elapsed);
       for (const b of balloons) {
         b.mesh.position.y = b.y + Math.sin(elapsed * 0.75 + b.phase) * 1.4;
         b.mesh.rotation.y += dt * 0.18;
@@ -1532,6 +1584,7 @@ export default function CelestiaWorldCanvas({
 
       // Showcase Cinematic Orbit
       if (modeRef.current === 'showcase') {
+        snapCameraOnPlay = true;
         const orbitAngle = elapsed * 0.11;
         camera.position.set(
           Math.sin(orbitAngle) * 66,
@@ -1935,6 +1988,34 @@ export default function CelestiaWorldCanvas({
         while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
         prevPlayerYaw = playerYaw;
 
+        const forwardAccel = (horizSpeed - prevHorizSpeed) / Math.max(0.005, dt);
+        prevHorizSpeed = horizSpeed;
+        if (currentLocomotionMode === 'idle') {
+          idleTime += dt;
+        } else {
+          idleTime = 0;
+        }
+        if (currentLocomotionMode === 'land') {
+          landImpact = Math.max(landImpact, Math.min(1, Math.abs(playerVel.y) / 14 + 0.35));
+        } else {
+          landImpact = Math.max(0, landImpact - dt * 4);
+        }
+
+        computeBiomechanicalLayer(
+          {
+            mode: currentLocomotionMode,
+            elapsed,
+            walkPhase,
+            speedRatio,
+            forwardAccel,
+            turnRate: yawDelta / Math.max(0.005, dt),
+            verticalVel: playerVel.y,
+            landImpact,
+            idleTime,
+          },
+          bioLayer,
+        );
+
         const squashY = stepSpring(landingSquashSpring, 0, 140, 12, dt);
         const turnRoll = stepSpring(
           turnRollSpring,
@@ -1951,17 +2032,47 @@ export default function CelestiaWorldCanvas({
         playerRig.shieldBubble.visible = shieldTimer > 0;
         if (shieldTimer > 0) playerRig.shieldBubble.rotation.y += dt * 1.4;
 
+        const pGroundY = getSurfaceHeightAt(playerPos.x, playerPos.z);
+        const altAboveGround = pGroundY !== null ? Math.max(0, playerPos.y - pGroundY) : 12;
+        const shadowFade = Math.max(0.08, 1 - altAboveGround / 8.5);
+        playerRig.contactShadow.position.y = pGroundY !== null ? pGroundY - playerPos.y + 0.03 : 0.03;
+        playerRig.contactShadow.scale.setScalar(1 + Math.min(0.9, altAboveGround * 0.12));
+        (playerRig.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.78 * shadowFade;
+
         const blendRate = Math.min(1, dt * 12);
-        playerRig.leftLeg.rotation.x = THREE.MathUtils.lerp(playerRig.leftLeg.rotation.x, pose.leftHipX, blendRate);
-        playerRig.rightLeg.rotation.x = THREE.MathUtils.lerp(playerRig.rightLeg.rotation.x, pose.rightHipX, blendRate);
-        playerRig.leftShin.rotation.x = THREE.MathUtils.lerp(playerRig.leftShin.rotation.x, pose.leftKneeX + Math.max(0, -squashY * 0.8), blendRate);
-        playerRig.rightShin.rotation.x = THREE.MathUtils.lerp(playerRig.rightShin.rotation.x, pose.rightKneeX + Math.max(0, -squashY * 0.8), blendRate);
+        const nextLeftHipX = THREE.MathUtils.lerp(playerRig.leftLeg.rotation.x, pose.leftHipX + bioLayer.leftHipAdd, blendRate);
+        const nextRightHipX = THREE.MathUtils.lerp(playerRig.rightLeg.rotation.x, pose.rightHipX + bioLayer.rightHipAdd, blendRate);
+        const nextLeftKneeX = THREE.MathUtils.lerp(playerRig.leftShin.rotation.x, pose.leftKneeX + bioLayer.leftKneeAdd + Math.max(0, -squashY * 0.8), blendRate);
+        const nextRightKneeX = THREE.MathUtils.lerp(playerRig.rightShin.rotation.x, pose.rightKneeX + bioLayer.rightKneeAdd + Math.max(0, -squashY * 0.8), blendRate);
+
+        playerRig.leftLeg.rotation.x = nextLeftHipX;
+        playerRig.rightLeg.rotation.x = nextRightHipX;
+        playerRig.leftLeg.rotation.z = THREE.MathUtils.lerp(playerRig.leftLeg.rotation.z, bioLayer.leftHipZ, blendRate);
+        playerRig.rightLeg.rotation.z = THREE.MathUtils.lerp(playerRig.rightLeg.rotation.z, bioLayer.rightHipZ, blendRate);
+        playerRig.leftShin.rotation.x = nextLeftKneeX;
+        playerRig.rightShin.rotation.x = nextRightKneeX;
+
+        const groundCompL = isGrounded ? -(nextLeftHipX + nextLeftKneeX) * 0.65 : 0;
+        const groundCompR = isGrounded ? -(nextRightHipX + nextRightKneeX) * 0.65 : 0;
+        playerRig.leftFoot.rotation.x = THREE.MathUtils.lerp(playerRig.leftFoot.rotation.x, groundCompL + bioLayer.leftAnkleX, blendRate);
+        playerRig.rightFoot.rotation.x = THREE.MathUtils.lerp(playerRig.rightFoot.rotation.x, groundCompR + bioLayer.rightAnkleX, blendRate);
+
         playerRig.leftArm.rotation.x = THREE.MathUtils.lerp(playerRig.leftArm.rotation.x, pose.leftShoulderX, blendRate);
         playerRig.rightArm.rotation.x = THREE.MathUtils.lerp(playerRig.rightArm.rotation.x, pose.rightShoulderX, blendRate);
+        playerRig.leftArm.rotation.z = THREE.MathUtils.lerp(playerRig.leftArm.rotation.z, 0.14 + bioLayer.leftArmZ, blendRate);
+        playerRig.rightArm.rotation.z = THREE.MathUtils.lerp(playerRig.rightArm.rotation.z, -0.14 + bioLayer.rightArmZ, blendRate);
         playerRig.leftForearm.rotation.x = THREE.MathUtils.lerp(playerRig.leftForearm.rotation.x, pose.leftElbowX, blendRate);
         playerRig.rightForearm.rotation.x = THREE.MathUtils.lerp(playerRig.rightForearm.rotation.x, pose.rightElbowX, blendRate);
-        playerRig.bodyGroup.rotation.x = THREE.MathUtils.lerp(playerRig.bodyGroup.rotation.x, pose.bodyPitch, blendRate);
-        playerRig.bodyGroup.rotation.z = turnRoll;
+
+        playerRig.bodyGroup.rotation.x = THREE.MathUtils.lerp(playerRig.bodyGroup.rotation.x, pose.bodyPitch * 0.4, blendRate);
+        playerRig.bodyGroup.rotation.y = THREE.MathUtils.lerp(playerRig.bodyGroup.rotation.y, bioLayer.pelvisYaw, blendRate);
+        playerRig.bodyGroup.rotation.z = THREE.MathUtils.lerp(playerRig.bodyGroup.rotation.z, bioLayer.pelvisRoll + turnRoll * 0.5, blendRate);
+        playerRig.bodyGroup.position.x = THREE.MathUtils.lerp(playerRig.bodyGroup.position.x, bioLayer.pelvisSwayX, blendRate);
+
+        playerRig.spine.rotation.x = THREE.MathUtils.lerp(playerRig.spine.rotation.x, pose.bodyPitch * 0.6 + bioLayer.spinePitch, blendRate);
+        playerRig.spine.rotation.y = THREE.MathUtils.lerp(playerRig.spine.rotation.y, bioLayer.spineYaw, blendRate);
+        playerRig.spine.rotation.z = THREE.MathUtils.lerp(playerRig.spine.rotation.z, bioLayer.spineRoll + turnRoll * 0.5, blendRate);
+        playerRig.spine.scale.set(bioLayer.breath, 1, bioLayer.breath);
 
         // Per-Foot Ground IK when grounded & not sliding
         let ikPelvis = 0;
@@ -1980,7 +2091,7 @@ export default function CelestiaWorldCanvas({
         }
         playerRig.bodyGroup.position.y = THREE.MathUtils.lerp(
           playerRig.bodyGroup.position.y,
-          pose.bodyBob + squashY * 0.14 + ikPelvis,
+          pose.bodyBob + bioLayer.pelvisDrop + squashY * 0.14 + ikPelvis,
           Math.min(1, dt * 14),
         );
         playerRig.leftLeg.position.y = THREE.MathUtils.lerp(playerRig.leftLeg.position.y, 0.94 + ikLeftLeg, dt * 14);
@@ -1996,7 +2107,7 @@ export default function CelestiaWorldCanvas({
         playerRig.hairBack.rotation.x = hairAngle;
         playerRig.hairBack.rotation.z = turnRoll * 0.5;
 
-        const wingOpen = stepSpring(wingOpenSpring, pose.innerWingOpen - squashY * 0.22, 80, 10, dt);
+        const wingOpen = stepSpring(wingOpenSpring, pose.innerWingOpen + bioLayer.wingStretch - squashY * 0.22, 80, 10, dt);
         playerRig.leftWing.rotation.y = wingOpen + pose.innerWingFlap;
         playerRig.rightWing.rotation.y = -wingOpen - pose.innerWingFlap;
         playerRig.leftWing.rotation.z = (isFlying ? 0.16 + pose.innerWingFlap * 0.45 : -0.05) + turnRoll * 0.3;
@@ -2017,8 +2128,8 @@ export default function CelestiaWorldCanvas({
         playerRig.setBlinking(blinkTimer < 0);
 
         let closestNpcDistSq = 81; // 9m
-        let targetGazeYaw = Math.max(-0.4, Math.min(0.4, yawDelta * 3.5));
-        let targetGazePitch = isFlying ? -0.12 : isClimbing ? -0.35 : Math.sin(elapsed * 1.3) * 0.03;
+        let targetGazeYaw = Math.max(-0.4, Math.min(0.4, yawDelta * 3.5)) + bioLayer.headYawOffset;
+        let targetGazePitch = (isFlying ? -0.12 : isClimbing ? -0.35 : Math.sin(elapsed * 1.3) * 0.03) + bioLayer.neckPitch;
         for (const entry of npcEntries) {
           const dx = entry.rig.root.position.x - playerPos.x;
           const dz = entry.rig.root.position.z - playerPos.z;
@@ -2252,18 +2363,47 @@ export default function CelestiaWorldCanvas({
       if (camShakeTimer > 0) camShakeTimer = Math.max(0, camShakeTimer - dt);
       const shakeOffsetY = camShakeTimer > 0 ? Math.sin(camShakeTimer * 55) * camShakeTimer * 0.55 : 0;
 
+      const camRelY = 1.55 + (cameraDist / 8.2) * 0.65 + Math.sin(cameraPitch) * cameraDist;
       desiredCamPos.set(
         playerPos.x + Math.sin(cameraYaw) * Math.cos(cameraPitch) * cameraDist,
-        playerPos.y + 1.55 + (cameraDist / 8.2) * 0.65 + Math.sin(cameraPitch) * cameraDist,
+        playerPos.y + camRelY,
         playerPos.z + Math.cos(cameraYaw) * Math.cos(cameraPitch) * cameraDist,
       );
       const camGround = getSurfaceHeightAt(desiredCamPos.x, desiredCamPos.z);
       if (camGround !== null && desiredCamPos.y < camGround + 0.85) {
         desiredCamPos.y = camGround + 0.85;
       }
+      const occScale = resolveCameraOcclusion(
+        playerPos.x,
+        playerPos.y + 1.35,
+        playerPos.z,
+        desiredCamPos.x,
+        desiredCamPos.y,
+        desiredCamPos.z,
+        occlusionSpheres,
+      );
+      if (occScale < 0.99) {
+        desiredCamPos.set(
+          playerPos.x + (desiredCamPos.x - playerPos.x) * occScale,
+          playerPos.y + 1.35 + (desiredCamPos.y - (playerPos.y + 1.35)) * occScale,
+          playerPos.z + (desiredCamPos.z - playerPos.z) * occScale,
+        );
+      }
 
-      camera.position.lerp(desiredCamPos, Math.min(1, dt * (isFlying ? 9 : 11)));
-      const targetLookY = cameraDist < 5.5 ? 1.55 : 2.8;
+      if (snapCameraOnPlay) {
+        camera.position.copy(desiredCamPos);
+        snapCameraOnPlay = false;
+      } else {
+        camera.position.lerp(desiredCamPos, Math.min(1, dt * (isFlying ? 9 : 11)));
+      }
+      const framing = computeHeroFraming({
+        aspect,
+        cameraDist: Math.max(2.5, cameraDist * occScale),
+        fovDeg: camera.fov,
+        cameraHeight: desiredCamPos.y - playerPos.y,
+        hudBottomFrac: aspect < 1 ? 0.22 : 0.14,
+      });
+      const targetLookY = cameraDist < 5.5 ? 1.45 : framing.lookHeight;
       const smoothLookY = stepSpring(camLookYSpring, targetLookY, 75, 12, dt);
       const leadScale = cameraDist < 5.2 ? 0 : 1;
       let targetLeadX = Math.max(-1.35, Math.min(1.35, playerVel.x * 0.085)) * leadScale;
@@ -2389,6 +2529,7 @@ export default function CelestiaWorldCanvas({
       post?.dispose();
       cloudSystem.dispose();
       meadowGrass.dispose();
+      instancedProps.dispose();
       interactions.dispose();
       alertGeo.dispose();
       alertMat.dispose();
