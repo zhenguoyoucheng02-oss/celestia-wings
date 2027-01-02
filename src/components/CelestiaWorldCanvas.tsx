@@ -666,6 +666,9 @@ export default function CelestiaWorldCanvas({
     let idleTime = 0;
     let landImpact = 0;
     playerRig.root.position.copy(playerPos);
+    playerRig.root.traverse((obj) => {
+      obj.frustumCulled = false;
+    });
     scene.add(playerRig.root);
 
     // 4 Uniquely Designed Named Angel NPCs

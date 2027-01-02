@@ -74,6 +74,8 @@ export function optimizeStaticGroup(root: THREE.Object3D): void {
     if (bucket.geos.length === 0) continue;
     const merged = bucket.geos.length === 1 ? bucket.geos[0] : mergeGeometries(bucket.geos, false);
     if (merged) {
+      merged.computeBoundingBox();
+      merged.computeBoundingSphere();
       const mergedMesh = new THREE.Mesh(merged, mat);
       mergedMesh.castShadow = bucket.castShadow;
       mergedMesh.receiveShadow = bucket.receiveShadow;

@@ -168,6 +168,7 @@
 - `typecheck` 0エラー / `vitest` 7ファイル **34/34** 全合格 / `eslint` 0エラー・0警告 / `next build` 成功 / Headless Chrome WebGL実機検証（Desktop `1280×800`・iPad `820×1180`・Phone `390×844`）でコンソール＆シェーダーエラー0件・全身表示＆DoFトグルを確認。
 - 自己完結3DオフラインHTMLも **`1114.9 KB`**（Cycle 8比 `+28.2 KB`）に維持。
 - **教訓（Pitfall #21）**: `showcase` 軌道カメラから `play` へ遷移する際、`lerp` のままだと低フレーム環境や開始直後に数秒間キャラクター正面／途切れ状態になる。遷移初回フレームで `camera.position.copy(desiredCamPos)` スナップが必須。
+- **教訓（Pitfall #22 — Cycle 9b）**: `optimizeStaticGroup` 実行時は必ず `computeBoundingBox()` / `computeBoundingSphere()` を再計算し、主人公リグには `frustumCulled = false` を徹底しないと、品質切替や遠距離・俯瞰時に胴体がフラスタムカリングで消えて「頭部だけ浮く」現象が起き得る。さらに樹木は球体ブロックではなく `CatmullRomCurve3` 曲枝＋アルファ抜き `leafCluster` カード群、キャラクター胴体・脛当ては `LatheGeometry` 解剖学的プロファイル、岩塊は平面劈開シェイピングとすることで、ゼルダ級の非プリミティブ造形を達成できる。
 
 
 

@@ -1014,8 +1014,14 @@ export function createHeroCharacter(options: {
     kneeCrest.rotation.x = 0.25;
     shin.add(kneeCrest);
 
-    const greave = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.056, 0.42, 14), bootMat);
-    greave.position.y = -0.2;
+    const greavePts = [
+      new THREE.Vector2(0.052, -0.41),
+      new THREE.Vector2(0.058, -0.32),
+      new THREE.Vector2(0.072, -0.18),
+      new THREE.Vector2(0.076, -0.09),
+      new THREE.Vector2(0.068, 0.0),
+    ];
+    const greave = new THREE.Mesh(new THREE.LatheGeometry(greavePts, 16), bootMat);
     greave.castShadow = true;
     shin.add(greave);
 
@@ -1057,26 +1063,34 @@ export function createHeroCharacter(options: {
   const rightFoot = rightLegBuilt.ankle;
   bodyGroup.add(leftLeg, rightLeg);
 
-  // ===== 2. SCULPTED TORSO, BREASTPLATE, BELT & LAYERED SPLIT-SKIRT =====
-  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.22, 18), clothMat);
+  // ===== 2. SCULPTED ANATOMICAL TORSO (LATHE), BREASTPLATE, BELT & LAYERED SPLIT-SKIRT =====
+  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.215, 0.2, 20), clothMat);
+  pelvis.scale.set(1.04, 1, 0.82);
   pelvis.position.y = 0.96;
   bodyGroup.add(pelvis);
 
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.24, 18), clothMat);
-  waist.position.y = 1.15;
-  waist.castShadow = true;
-  spineInner.add(waist);
+  const torsoPts = [
+    new THREE.Vector2(0.175, 1.04),
+    new THREE.Vector2(0.152, 1.14), // tapered anatomical waist
+    new THREE.Vector2(0.178, 1.26), // ribcage flare
+    new THREE.Vector2(0.224, 1.42), // broad heroic chest
+    new THREE.Vector2(0.205, 1.52), // collarbone taper
+    new THREE.Vector2(0.088, 1.56), // neck base
+  ];
+  const sculptedTorso = new THREE.Mesh(new THREE.LatheGeometry(torsoPts, 24), clothMat);
+  sculptedTorso.scale.set(1.08, 1, 0.78);
+  sculptedTorso.castShadow = true;
+  spineInner.add(sculptedTorso);
 
-  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.32, 20), clothMat);
-  chest.scale.set(1.08, 1, 0.78);
-  chest.position.y = 1.38;
-  chest.castShadow = true;
-  spineInner.add(chest);
-
-  // Sculpted Golden Breastplate & Fur-Trimmed Collar Mantle
-  const cuirass = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.17, 0.24, 20), goldMat);
-  cuirass.scale.set(1.08, 1, 0.8);
-  cuirass.position.y = 1.42;
+  const cuirassPts = [
+    new THREE.Vector2(0.165, 1.25),
+    new THREE.Vector2(0.232, 1.4),
+    new THREE.Vector2(0.222, 1.51),
+    new THREE.Vector2(0.135, 1.55),
+  ];
+  const cuirass = new THREE.Mesh(new THREE.LatheGeometry(cuirassPts, 24), goldMat);
+  cuirass.scale.set(1.08, 1, 0.82);
+  cuirass.castShadow = true;
   spineInner.add(cuirass);
 
   const collarMantle = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.042, 12, 24), furTrimMat);

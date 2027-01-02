@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD_BRIDGES, WORLD_ISLANDS, type BridgeDef, type IslandDef } from './worldData';
 import type { ProceduralTextureLibrary } from './proceduralTextures';
 import { optimizeStaticGroup } from './meshOptimizer';
@@ -578,16 +579,34 @@ export function buildIslandMesh(
     baseHall.receiveShadow = true;
     cathedral.add(baseHall);
 
-    // Fluted Facade Columns + Golden Architrave
+    // Fluted Facade Columns with Molded Bases & Capitals + Golden Architrave
     for (const cx of [-4.6, -2.5, 2.5, 4.6]) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 8.2, 12), marbleMat);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.42, 1.05), travertineMat);
+      base.position.set(cx, 1.72, 4.75);
+      cathedral.add(base);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 7.8, 16), marbleMat);
       col.position.set(cx, 5.6, 4.75);
       col.castShadow = true;
       cathedral.add(col);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.36, 0.45, 8), goldMat);
+      cap.position.set(cx, 9.55, 4.75);
+      cathedral.add(cap);
     }
     const cornice = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.55, 9.8), goldMat);
     cornice.position.y = 9.8;
     cathedral.add(cornice);
+
+    // Pointed Gothic Gable Pediment crowning the sanctuary facade
+    const pedimentShape = new THREE.Shape();
+    pedimentShape.moveTo(-5.8, 0);
+    pedimentShape.lineTo(0, 3.4);
+    pedimentShape.lineTo(5.8, 0);
+    pedimentShape.closePath();
+    const pedimentGeo = new THREE.ExtrudeGeometry(pedimentShape, { depth: 1.1, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 2 });
+    const pediment = new THREE.Mesh(pedimentGeo, marbleMat);
+    pediment.position.set(0, 10.05, 3.9);
+    pediment.castShadow = true;
+    cathedral.add(pediment);
 
     // Gothic Flying Buttresses on Left & Right
     for (const side of [-1, 1]) {
@@ -602,41 +621,45 @@ export function buildIslandMesh(
       pier.castShadow = true;
       cathedral.add(pier);
 
-      const pinnacle = new THREE.Mesh(new THREE.ConeGeometry(0.9, 3.2, 6), goldMat);
+      const pinnacle = new THREE.Mesh(new THREE.ConeGeometry(0.9, 3.2, 8), goldMat);
       pinnacle.position.set(side * 8.1, 9.2, 0);
       cathedral.add(pinnacle);
     }
 
-    // Central Octagonal Bell Tower + Tiered Gilded Spire
-    const mainTower = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 3.6, 15.5, 8), marbleMat);
+    // Central Octagonal Bell Tower + Tiered Gilded Spire + Celestial Finial
+    const mainTower = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 3.6, 15.5, 12), marbleMat);
     mainTower.position.y = 14.5;
     mainTower.castShadow = true;
     cathedral.add(mainTower);
 
-    const towerCrown = new THREE.Mesh(new THREE.TorusGeometry(3.0, 0.25, 8, 24), goldMat);
+    const towerCrown = new THREE.Mesh(new THREE.TorusGeometry(3.0, 0.25, 10, 32), goldMat);
     towerCrown.rotation.x = Math.PI / 2;
     towerCrown.position.y = 22.1;
     cathedral.add(towerCrown);
 
-    const mainRoof = new THREE.Mesh(new THREE.ConeGeometry(3.2, 9.2, 8), goldMat);
+    const mainRoof = new THREE.Mesh(new THREE.ConeGeometry(3.2, 9.2, 12), goldMat);
     mainRoof.position.y = 26.8;
     mainRoof.castShadow = true;
     cathedral.add(mainRoof);
 
+    const mainFinial = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), goldMat);
+    mainFinial.position.y = 31.8;
+    cathedral.add(mainFinial);
+
     // Twin Flanking Gothic Spires
     for (const sx of [-5.6, 5.6]) {
-      const sideTower = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.85, 12.5, 8), marbleMat);
+      const sideTower = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.85, 12.5, 12), marbleMat);
       sideTower.position.set(sx, 11.2, 1.2);
       sideTower.castShadow = true;
       cathedral.add(sideTower);
 
-      const sideRoof = new THREE.Mesh(new THREE.ConeGeometry(1.7, 5.8, 8), goldMat);
+      const sideRoof = new THREE.Mesh(new THREE.ConeGeometry(1.7, 5.8, 12), goldMat);
       sideRoof.position.set(sx, 20.2, 1.2);
       sideRoof.castShadow = true;
       cathedral.add(sideRoof);
     }
 
-    // Glowing Stained-Glass Portal + Circular Gothic Rose Window
+    // Glowing Stained-Glass Portal + Ornate 12-Spoke Gothic Rose Window Tracery
     const windowMat = new THREE.MeshStandardMaterial({
       color: isAbyssal ? '#fb7185' : '#fef08a',
       emissive: isAbyssal ? '#e11d48' : '#f59e0b',
@@ -647,11 +670,23 @@ export function buildIslandMesh(
     portal.position.set(0, 4.4, 4.62);
     cathedral.add(portal);
 
-    const roseFrame = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.18, 10, 24), goldMat);
+    const roseFrame = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.18, 12, 32), goldMat);
     roseFrame.position.set(0, 8.2, 4.72);
     cathedral.add(roseFrame);
 
-    const roseGlass = new THREE.Mesh(new THREE.CircleGeometry(1.42, 24), windowMat);
+    const roseInnerRing = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.08, 8, 24), goldMat);
+    roseInnerRing.position.set(0, 8.2, 4.76);
+    cathedral.add(roseInnerRing);
+
+    for (let sp = 0; sp < 12; sp++) {
+      const sa = (sp / 12) * Math.PI * 2;
+      const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 2.9, 6), goldMat);
+      spoke.position.set(0, 8.2, 4.76);
+      spoke.rotation.z = sa;
+      cathedral.add(spoke);
+    }
+
+    const roseGlass = new THREE.Mesh(new THREE.CircleGeometry(1.42, 32), windowMat);
     roseGlass.position.set(0, 8.2, 4.68);
     cathedral.add(roseGlass);
 
@@ -814,46 +849,6 @@ export function buildIslandMesh(
       roughnessMap: textures.treeBark.roughnessMap,
       roughness: 0.88,
     });
-    const leafMat = new THREE.MeshStandardMaterial({
-      color: island.theme === 'rainbow' ? '#2f9e6f' : '#2d8a56',
-      map: textures.foliage.map,
-      normalMap: textures.foliage.normalMap,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      roughnessMap: textures.foliage.roughnessMap,
-      roughness: 0.62,
-      emissive: new THREE.Color('#1d5e37'),
-      emissiveIntensity: 0.16,
-    });
-    const sunlitLeafMat = new THREE.MeshStandardMaterial({
-      color: island.theme === 'rainbow' ? '#8be8b6' : '#7ed96c',
-      map: textures.foliage.map,
-      normalMap: textures.foliage.normalMap,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      roughnessMap: textures.foliage.roughnessMap,
-      roughness: 0.54,
-      emissive: new THREE.Color(island.theme === 'rainbow' ? '#f472b6' : '#85cc49'),
-      emissiveIntensity: 0.18,
-    });
-    for (const mat of [leafMat, sunlitLeafMat]) {
-      mat.onBeforeCompile = (shader) => {
-        shader.uniforms.uWindTime = WORLD_WIND_UNIFORM;
-        shader.vertexShader =
-          `uniform float uWindTime;\n` +
-          shader.vertexShader.replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-             float swayPhase = position.x * 0.45 + position.z * 0.35 + uWindTime * 1.9;
-             float heightFactor = max(0.0, transformed.y - 1.5) * 0.052;
-             transformed.x += sin(swayPhase) * heightFactor;
-             transformed.z += cos(swayPhase * 0.85) * heightFactor * 0.72;`,
-          );
-      };
-      applySubsurfaceScattering(mat, {
-        color: island.theme === 'rainbow' ? '#fbcfe8' : '#bef264',
-        strength: 0.38,
-        wrap: 0.25,
-      });
-    }
     const roseMat = new THREE.MeshStandardMaterial({
       color: island.theme === 'rainbow' ? '#f9a8d4' : '#fffdf7',
       emissive: new THREE.Color(island.theme === 'rainbow' ? '#db2777' : '#fef3c7'),
@@ -879,90 +874,171 @@ export function buildIslandMesh(
       roughness: 0.84,
     });
 
+    const leafCardMat = new THREE.MeshStandardMaterial({
+      color: island.theme === 'rainbow' ? '#93f0c2' : '#8ce072',
+      map: textures.leafCluster,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+      roughness: 0.56,
+      emissive: new THREE.Color(island.theme === 'rainbow' ? '#4ade80' : '#4d7c0f'),
+      emissiveIntensity: 0.16,
+    });
+    leafCardMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = WORLD_WIND_UNIFORM;
+      shader.vertexShader =
+        `uniform float uWindTime;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           float swayPhase = position.x * 0.45 + position.z * 0.35 + uWindTime * 1.9;
+           float heightFactor = max(0.0, transformed.y - 1.5) * 0.055;
+           transformed.x += sin(swayPhase) * heightFactor;
+           transformed.z += cos(swayPhase * 0.85) * heightFactor * 0.72;`,
+        );
+    };
+    applySubsurfaceScattering(leafCardMat, {
+      color: island.theme === 'rainbow' ? '#fbcfe8' : '#d9f99d',
+      strength: 0.42,
+      wrap: 0.28,
+    });
+
+    const sculptBoulderGeo = (rad: number, seedVal: number): THREE.BufferGeometry => {
+      const geo = new THREE.IcosahedronGeometry(rad, 2);
+      const pos = geo.attributes.position;
+      for (let vi = 0; vi < pos.count; vi++) {
+        let vx = pos.getX(vi);
+        let vy = pos.getY(vi);
+        let vz = pos.getZ(vi);
+        const strata = Math.sin(vy * 6.5 + seedVal) * 0.08 * rad;
+        const cleave = Math.abs(Math.sin(vx * 2.3 + vz * 1.9 + seedVal * 0.7)) * 0.22;
+        const s = 0.86 + cleave + strata;
+        vx *= s;
+        vy *= vy < 0 ? 0.65 : 0.78 + cleave * 0.3;
+        vz *= s;
+        pos.setXYZ(vi, vx, vy, vz);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+
+    const baseCardGeo = new THREE.PlaneGeometry(1.55, 1.55);
+    const dummyCard = new THREE.Object3D();
+
     const islandTrees = WORLD_TREES.filter((t) => t.islandId === island.id);
     for (let i = 0; i < islandTrees.length; i++) {
       const tDef = islandTrees[i];
       const tx = tDef.x - island.center.x;
       const tz = tDef.z - island.center.z;
-      const tScale = 0.88 + (i % 3) * 0.16;
+      const tScale = 0.92 + (i % 3) * 0.14;
 
-      // High-detail subdivided tree (LOD 0: < 68m)
       const treeHi = new THREE.Group();
 
-      // Flared roots anchoring trunk naturally into meadow
-      for (let rIdx = 0; rIdx < 3; rIdx++) {
-        const ra = (rIdx / 3) * Math.PI * 2 + i * 0.7;
-        const root = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.11, 0.24, 0.95, 8),
-          trunkMat,
-        );
-        root.position.set(Math.cos(ra) * 0.28, 0.22, Math.sin(ra) * 0.28);
-        root.rotation.z = -Math.cos(ra) * 0.65;
-        root.rotation.x = Math.sin(ra) * 0.65;
-        treeHi.add(root);
+      for (let rIdx = 0; rIdx < 4; rIdx++) {
+        const ra = (rIdx / 4) * Math.PI * 2 + i * 0.7;
+        const rootCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(Math.cos(ra) * 0.14, 0.72, Math.sin(ra) * 0.14),
+          new THREE.Vector3(Math.cos(ra) * 0.44, 0.26, Math.sin(ra) * 0.44),
+          new THREE.Vector3(Math.cos(ra) * 0.88, -0.05, Math.sin(ra) * 0.88),
+        ]);
+        const rootMesh = new THREE.Mesh(new THREE.TubeGeometry(rootCurve, 6, 0.13, 6, false), trunkMat);
+        rootMesh.castShadow = true;
+        treeHi.add(rootMesh);
       }
 
-      // Curved leaning lower trunk (subdivided 12 radial segments)
-      const lean = ((i % 2) * 2 - 1) * 0.12;
-      const lowerTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.38, 2.2, 12), trunkMat);
-      lowerTrunk.position.set(0, 1.05, 0);
-      lowerTrunk.rotation.z = lean;
-      lowerTrunk.castShadow = true;
-      treeHi.add(lowerTrunk);
+      const leanX = ((i % 2) * 2 - 1) * 0.26;
+      const leanZ = (((i + 1) % 2) * 2 - 1) * 0.18;
+      const trunkCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(leanX * 0.4, 1.05, leanZ * 0.3),
+        new THREE.Vector3(leanX, 2.25, leanZ),
+        new THREE.Vector3(leanX * 0.65, 3.15, leanZ * 0.5),
+      ]);
+      const mainTrunk = new THREE.Mesh(new THREE.TubeGeometry(trunkCurve, 10, 0.26, 9, false), trunkMat);
+      mainTrunk.castShadow = true;
+      treeHi.add(mainTrunk);
 
-      // 3 Forked upper boughs radiating into wide Zelda canopy
+      const cardGeos: THREE.BufferGeometry[] = [];
       const boughSpecs = [
-        { angle: 0.4 + i * 0.5, tilt: 0.48, len: 1.9, y: 2.35, s: 1.35 },
-        { angle: 2.5 + i * 0.5, tilt: 0.54, len: 1.75, y: 2.2, s: 1.18 },
-        { angle: 4.5 + i * 0.5, tilt: 0.44, len: 1.65, y: 2.25, s: 1.12 },
+        { angle: 0.35 + i * 0.55, reach: 1.75, y: 3.45, cards: 22 },
+        { angle: 1.95 + i * 0.55, reach: 1.6, y: 3.35, cards: 20 },
+        { angle: 3.55 + i * 0.55, reach: 1.7, y: 3.5, cards: 22 },
+        { angle: 5.05 + i * 0.55, reach: 1.5, y: 3.25, cards: 18 },
       ];
-      for (const b of boughSpecs) {
-        const bx = Math.cos(b.angle) * b.len * 0.52;
-        const bz = Math.sin(b.angle) * b.len * 0.52;
-        const bough = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.2, b.len, 8), trunkMat);
-        bough.position.set(bx * 0.65, b.y + 0.15, bz * 0.65);
-        bough.rotation.z = -Math.cos(b.angle) * b.tilt;
-        bough.rotation.x = Math.sin(b.angle) * b.tilt;
-        bough.castShadow = true;
-        treeHi.add(bough);
+      for (let bi = 0; bi < boughSpecs.length; bi++) {
+        const b = boughSpecs[bi];
+        const bx = leanX + Math.cos(b.angle) * b.reach;
+        const bz = leanZ + Math.sin(b.angle) * b.reach;
+        const boughCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(leanX * 0.8, 2.35, leanZ * 0.7),
+          new THREE.Vector3(leanX * 0.7 + Math.cos(b.angle) * b.reach * 0.55, b.y - 0.35, leanZ * 0.6 + Math.sin(b.angle) * b.reach * 0.55),
+          new THREE.Vector3(bx, b.y, bz),
+        ]);
+        const boughMesh = new THREE.Mesh(new THREE.TubeGeometry(boughCurve, 6, 0.11, 7, false), trunkMat);
+        boughMesh.castShadow = true;
+        treeHi.add(boughMesh);
 
-        // Subdivided lower leaf cushion + bright sunlit upper crown puff
-        const lowerLeaf = new THREE.Mesh(new THREE.IcosahedronGeometry(b.s, 2), leafMat);
-        lowerLeaf.scale.set(1.22, 0.72, 1.15);
-        lowerLeaf.position.set(bx * 1.18, b.y + 0.9, bz * 1.18);
-        lowerLeaf.castShadow = true;
-        lowerLeaf.receiveShadow = true;
-        treeHi.add(lowerLeaf);
-
-        const upperLeaf = new THREE.Mesh(new THREE.IcosahedronGeometry(b.s * 0.82, 2), sunlitLeafMat);
-        upperLeaf.scale.set(1.18, 0.74, 1.1);
-        upperLeaf.position.set(bx * 1.05 + 0.18, b.y + 1.48, bz * 1.05 - 0.15);
-        upperLeaf.castShadow = true;
-        treeHi.add(upperLeaf);
+        for (let ci = 0; ci < b.cards; ci++) {
+          const ca = (ci / b.cards) * Math.PI * 2 + bi * 1.1;
+          const cr = 0.35 + ((ci * 37) % 10) * 0.11;
+          const cy = b.y + 0.15 + (((ci * 17) % 10) - 3) * 0.14;
+          dummyCard.position.set(bx + Math.cos(ca) * cr, cy, bz + Math.sin(ca) * cr);
+          dummyCard.rotation.set(
+            ((ci % 5) - 2) * 0.38,
+            ca + (ci % 3) * 0.9,
+            ((ci % 4) - 1.5) * 0.32,
+          );
+          const cs = 0.78 + (ci % 4) * 0.18;
+          dummyCard.scale.set(cs, cs * 0.88, cs);
+          dummyCard.updateMatrix();
+          const cg = baseCardGeo.clone();
+          cg.applyMatrix4(dummyCard.matrix);
+          cardGeos.push(cg);
+        }
       }
-      // Central crown dome tying all 3 boughs into a lush silhouette
-      const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(1.42, 2), sunlitLeafMat);
-      crown.scale.set(1.26, 0.78, 1.22);
-      crown.position.set(0, 4.15, 0);
-      crown.castShadow = true;
-      treeHi.add(crown);
+      for (let ci = 0; ci < 22; ci++) {
+        const ca = (ci / 22) * Math.PI * 2;
+        const cr = (ci % 3) * 0.48 + 0.22;
+        dummyCard.position.set(leanX * 0.6 + Math.cos(ca) * cr, 4.15 + (ci % 4) * 0.22, leanZ * 0.5 + Math.sin(ca) * cr);
+        dummyCard.rotation.set(((ci % 5) - 2) * 0.4, ca, ((ci % 3) - 1) * 0.35);
+        dummyCard.scale.setScalar(0.95 + (ci % 3) * 0.18);
+        dummyCard.updateMatrix();
+        const cg = baseCardGeo.clone();
+        cg.applyMatrix4(dummyCard.matrix);
+        cardGeos.push(cg);
+      }
+      const mergedFoliage = mergeGeometries(cardGeos, false);
+      for (const cg of cardGeos) cg.dispose();
+      if (mergedFoliage) {
+        const foliageMesh = new THREE.Mesh(mergedFoliage, leafCardMat);
+        foliageMesh.castShadow = true;
+        foliageMesh.receiveShadow = true;
+        treeHi.add(foliageMesh);
+      }
 
-      // Blooming celestial rose bushes around roots
       for (let b = 0; b < 3; b++) {
         const ba = (b / 3) * Math.PI * 2 + i;
-        const blossom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 1), roseMat);
-        blossom.position.set(Math.cos(ba) * 1.05, 0.34, Math.sin(ba) * 1.05);
+        const blossom = new THREE.Mesh(new THREE.DodecahedronGeometry(0.26, 1), roseMat);
+        blossom.position.set(Math.cos(ba) * 1.05, 0.32, Math.sin(ba) * 1.05);
         treeHi.add(blossom);
       }
 
-      // Low-poly LOD 1 (>= 68m): 2 meshes only for distant islands
       const treeLo = new THREE.Group();
-      const loTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.36, 2.5, 6), trunkMat);
+      const loTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.34, 2.5, 6), trunkMat);
       loTrunk.position.y = 1.25;
-      const loCrown = new THREE.Mesh(new THREE.IcosahedronGeometry(2.15, 0), leafMat);
-      loCrown.scale.set(1.15, 0.78, 1.15);
-      loCrown.position.y = 3.6;
-      treeLo.add(loTrunk, loCrown);
+      const loCards: THREE.BufferGeometry[] = [];
+      for (let li = 0; li < 6; li++) {
+        dummyCard.position.set(0, 3.6, 0);
+        dummyCard.rotation.set((li % 2) * 0.45, (li / 6) * Math.PI, 0);
+        dummyCard.scale.setScalar(2.4);
+        dummyCard.updateMatrix();
+        const cg = baseCardGeo.clone();
+        cg.applyMatrix4(dummyCard.matrix);
+        loCards.push(cg);
+      }
+      const loMerged = mergeGeometries(loCards, false);
+      for (const cg of loCards) cg.dispose();
+      treeLo.add(loTrunk);
+      if (loMerged) treeLo.add(new THREE.Mesh(loMerged, leafCardMat));
 
       const treeLod = new THREE.LOD();
       treeLod.addLevel(treeHi, 0);
@@ -972,23 +1048,22 @@ export function buildIslandMesh(
       treeLod.userData.keepDynamic = true;
       group.add(treeLod);
 
-      // Paired mossy boulders (LOD 0 subdivided / LOD 1 simplified) & ancient ruin arch
       if (i % 2 === 0) {
-        const rRad = 0.75 + (i % 3) * 0.2;
+        const rRad = 0.78 + (i % 3) * 0.22;
         const rockHi = new THREE.Group();
-        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rRad, 2), boulderMat);
-        rock.scale.set(1.35, 0.72, 1.05);
+        const rock = new THREE.Mesh(sculptBoulderGeo(rRad, i * 2.1 + 1), boulderMat);
+        rock.scale.set(1.32, 0.85, 1.08);
         rock.castShadow = true;
         rock.receiveShadow = true;
         rockHi.add(rock);
 
-        const moss = new THREE.Mesh(new THREE.SphereGeometry(0.68, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45), mossCapMat);
-        moss.scale.set(1.28, 0.42, 1.0);
-        moss.position.y = 0.24;
+        const moss = new THREE.Mesh(new THREE.SphereGeometry(rRad * 0.84, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.42), mossCapMat);
+        moss.scale.set(1.22, 0.36, 0.96);
+        moss.position.y = rRad * 0.34;
         rockHi.add(moss);
 
         const rockLo = new THREE.Mesh(new THREE.DodecahedronGeometry(rRad, 0), boulderMat);
-        rockLo.scale.set(1.35, 0.72, 1.05);
+        rockLo.scale.set(1.32, 0.72, 1.08);
 
         const rockLod = new THREE.LOD();
         rockLod.addLevel(rockHi, 0);
@@ -1744,8 +1819,8 @@ export function createInteractiveMeadowGrass(
   quality: 'high' | 'medium' | 'low',
 ): InteractiveMeadowGrassSystem {
   const group = new THREE.Group();
-  const maxGrass = isSoftwareGpu ? 900 : quality === 'high' ? 3200 : quality === 'medium' ? 1900 : 750;
-  const maxFlowers = isSoftwareGpu ? 180 : quality === 'high' ? 460 : quality === 'medium' ? 280 : 120;
+  const maxGrass = isSoftwareGpu ? 1200 : quality === 'high' ? 4200 : quality === 'medium' ? 2500 : 900;
+  const maxFlowers = isSoftwareGpu ? 220 : quality === 'high' ? 560 : quality === 'medium' ? 340 : 140;
 
   // Deterministic pseudo-random helper
   let rngState = 13379;

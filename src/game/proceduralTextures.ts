@@ -22,6 +22,7 @@ export interface ProceduralTextureLibrary {
   readonly waterNormal: THREE.CanvasTexture;
   readonly featherAlpha: THREE.CanvasTexture;
   readonly contactShadow: THREE.CanvasTexture;
+  readonly leafCluster: THREE.CanvasTexture;
   readonly dispose: () => void;
 }
 
@@ -483,6 +484,49 @@ export function createProceduralTextureLibrary(
   contactShadow.colorSpace = THREE.SRGBColorSpace;
   disposable.push(contactShadow);
 
+  // 15. Alpha-Cutout Botanical Leaf Cluster Spray (Zelda-Grade Non-Blob Tree Canopies)
+  const lcSize = 256;
+  const lcCanvas = document.createElement('canvas');
+  lcCanvas.width = lcSize;
+  lcCanvas.height = lcSize;
+  const lcCtx = lcCanvas.getContext('2d')!;
+  lcCtx.clearRect(0, 0, lcSize, lcSize);
+  for (let i = 0; i < 34; i++) {
+    const a = hash2(i, 1, 307) * Math.PI * 2;
+    const dist = Math.pow(hash2(i, 2, 307), 0.6) * 86;
+    const lx = lcSize * 0.5 + Math.cos(a) * dist;
+    const ly = lcSize * 0.5 + Math.sin(a) * dist;
+    const lw = 24 + hash2(i, 3, 307) * 20;
+    const lh = 40 + hash2(i, 4, 307) * 24;
+    const rot = a + (hash2(i, 5, 307) - 0.5) * 0.9;
+    const shade = 0.72 + hash2(i, 6, 307) * 0.28;
+
+    lcCtx.save();
+    lcCtx.translate(lx, ly);
+    lcCtx.rotate(rot);
+    const lg = lcCtx.createLinearGradient(0, -lh * 0.5, 0, lh * 0.5);
+    lg.addColorStop(0, `rgb(${Math.round(235 * shade)}, ${Math.round(252 * shade)}, ${Math.round(212 * shade)})`);
+    lg.addColorStop(1, `rgb(${Math.round(145 * shade)}, ${Math.round(212 * shade)}, ${Math.round(140 * shade)})`);
+    lcCtx.fillStyle = lg;
+    lcCtx.beginPath();
+    lcCtx.moveTo(0, -lh * 0.55);
+    lcCtx.quadraticCurveTo(lw * 0.65, -lh * 0.1, 0, lh * 0.55);
+    lcCtx.quadraticCurveTo(-lw * 0.65, -lh * 0.1, 0, -lh * 0.55);
+    lcCtx.closePath();
+    lcCtx.fill();
+    lcCtx.strokeStyle = 'rgba(255,255,235,0.28)';
+    lcCtx.lineWidth = 1.3;
+    lcCtx.beginPath();
+    lcCtx.moveTo(0, -lh * 0.45);
+    lcCtx.lineTo(0, lh * 0.45);
+    lcCtx.stroke();
+    lcCtx.restore();
+  }
+  const leafCluster = new THREE.CanvasTexture(lcCanvas);
+  leafCluster.colorSpace = THREE.SRGBColorSpace;
+  leafCluster.anisotropy = anisotropy;
+  disposable.push(leafCluster);
+
   return {
     marble,
     plazaTile,
@@ -499,6 +543,7 @@ export function createProceduralTextureLibrary(
     waterNormal,
     featherAlpha,
     contactShadow,
+    leafCluster,
     dispose: () => {
       for (const t of disposable) t.dispose();
     },
